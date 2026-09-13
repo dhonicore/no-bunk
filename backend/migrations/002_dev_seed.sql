@@ -1,0 +1,129 @@
+-- NoBunk V2 — Development Seed Data
+-- Run AFTER 001_initial_schema.sql
+-- Idempotent: uses ON CONFLICT to avoid duplicates on re-run.
+
+BEGIN;
+
+-- ── 1. Semester Config ───────────────────────────────────────
+WITH sem AS (
+    INSERT INTO semester_config (id, name, start_date, end_date)
+    VALUES (
+        'a0000000-0000-0000-0000-000000000001'::uuid,
+        '3rd Semester ISE 2026-27',
+        '2026-09-08',
+        '2026-12-31'
+    )
+    ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
+    RETURNING id
+),
+
+-- ── 2. Subjects (11 ISE 3rd-semester) ───────────────────────
+sub AS (
+    INSERT INTO subjects (semester_id, name, is_lab)
+    SELECT sem.id, s.name, s.is_lab
+    FROM sem, (VALUES
+        ('DSA',                    FALSE),
+        ('DSA Lab',                TRUE),
+        ('DDCO',                   FALSE),
+        ('Java',                   FALSE),
+        ('Java Lab',               TRUE),
+        ('OS',                     FALSE),
+        ('Math',                   FALSE),
+        ('Project Management Lab', TRUE),
+        ('TYL L3',                 FALSE),
+        ('TYL – Technical Training', FALSE),
+        ('TYL – Soft Skills',      FALSE)
+    ) AS s(name, is_lab)
+    ON CONFLICT (semester_id, name) DO UPDATE SET name = EXCLUDED.name
+    RETURNING id, name
+),
+
+-- ── 3. Test User ────────────────────────────────────────────
+usr AS (
+    INSERT INTO users (id, email, name, section, batch, attendance_target, onboarded, semester_id)
+    VALUES (
+        'b0000000-0000-0000-0000-000000000001'::uuid,
+        'dhoni@cmrit.ac.in',
+        'Dhoni',
+        'A',
+        'A2',
+        85,
+        TRUE,
+        (SELECT id FROM sem)
+    )
+    ON CONFLICT (id) DO UPDATE SET
+        name = EXCLUDED.name,
+        semester_id = EXCLUDED.semester_id
+    RETURNING id
+)
+
+-- ── 4. Holidays ────────────────────────────────────────────
+-- Source: COE_AY_2026-27_Odd_Sem_.pdf (BE-III sem, non-Sunday holidays only)
+-- Sundays are already skipped by the engine (weekday < 6).
+
+hols AS (
+    INSERT INTO holidays (semester_id, date, name)
+    SELECT sem.id, h.date::date, h.name
+    FROM sem, (VALUES
+        ('2026-09-14', 'Varasiddhi Vinayaka Chaturthi'),
+        ('2026-09-19', 'Holiday'),
+        ('2026-10-02', 'Gandhi Jayanti'),
+        ('2026-10-03', 'Holiday'),
+        ('2026-10-10', 'Mahalaya Amavasye'),
+        ('2026-10-17', 'Holiday'),
+        ('2026-10-20', 'Mahanavami/Ayudha Pooja, Vijayadashami'),
+        ('2026-10-21', 'Vijayadashami'),
+        ('2026-10-31', 'Holiday'),
+        ('2026-11-01', 'Kannada Rajyotsava'),
+        ('2026-11-07', 'Holiday'),
+        ('2026-11-10', 'Balipadyami/Deepavali'),
+        ('2026-11-21', 'Holiday'),
+        ('2026-11-27', 'Kanakadasa Jayanthi'),
+        ('2026-12-05', 'Holiday'),
+        ('2026-12-19', 'Holiday'),
+        ('2026-12-25', 'Christmas')
+    ) AS h(date, name)
+    ON CONFLICT DO NOTHING
+)
+
+-- ── 5. Events (ISE 3rd-sem relevant) ────────────────────────
+INSERT INTO events (semester_id, title, date, category, notes)
+SELECT sem.id, e.title, e.date::date, e.category, e.notes
+FROM sem, (VALUES
+    ('3rd Sem. Orientation – ISE Dept.', '2026-09-18', 'orientation', ''),
+    ('Parents Meet (3rd & 5th Sem.) – ISE, ECE, MBA', '2026-09-26', 'parents_meet', ''),
+    ('IAT-1 (BE-I, III, V sem.)', '2026-10-27', 'iat', 'End date: 2026-10-30'),
+    ('IAT-2 (BE-I, III, V sem.)', '2026-12-21', 'iat', 'End date: 2026-12-24'),
+    ('CX Test (BE-I, III, V Sem.)', '2026-12-26', 'exam', ''),
+    ('Dept. Level Mini Project Exhibition – III Sem', '2026-12-09', 'exhibition', '')
+) AS e(title, date, category, notes)
+ON CONFLICT DO NOTHING;
+
+-- ── 6. Attendance Baselines ──────────────────────────────────
+INSERT INTO attendance_baselines (user_id, subject_id, conducted, present)
+SELECT
+    usr.id,
+    sub.id,
+    b.conducted,
+    b.present
+FROM usr, sub
+JOIN (
+    VALUES
+        ('DSA',                    20, 18),
+        ('DSA Lab',                10,  9),
+        ('DDCO',                   22, 19),
+        ('Java',                   21, 20),
+        ('Java Lab',               10,  8),
+        ('OS',                     20, 15),
+        ('Math',                   22, 17),
+        ('Project Management Lab', 10, 10),
+        ('TYL L3',                 20, 18),
+        ('TYL – Technical Training', 18, 16),
+        ('TYL – Soft Skills',      18, 17)
+) AS b(name, conducted, present) ON sub.name = b.name
+ON CONFLICT (user_id, subject_id)
+DO UPDATE SET
+    conducted = EXCLUDED.conducted,
+    present   = EXCLUDED.present;
+
+COMMIT;

@@ -1,0 +1,62 @@
+from datetime import date
+from fastapi import APIRouter
+from app.core.database import get_db
+
+router = APIRouter(prefix="/api/upcoming", tags=["upcoming"])
+
+
+@router.get("/{semester_id}")
+def get_upcoming(semester_id: str):
+    db = get_db()
+    today = date.today()
+
+    events_result = (
+        db.table("events")
+        .select("title, date, category, notes")
+        .eq("semester_id", semester_id)
+        .order("date")
+        .execute()
+    )
+
+    holidays_result = (
+        db.table("holidays")
+        .select("date, name")
+        .eq("semester_id", semester_id)
+        .order("date")
+        .execute()
+    )
+
+    items = []
+
+    for e in events_result.data:
+        event_date = e["date"]
+        if isinstance(event_date, str):
+            event_date = date.fromisoformat(event_date)
+        if event_date < today:
+            continue
+        item_type = "exam" if e["category"] in ("iat", "exam") else "event"
+        item = {
+            "date": e["date"],
+            "title": e["title"],
+            "type": item_type,
+        }
+        if e.get("notes") and "End date:" in e["notes"]:
+            end_date_str = e["notes"].split("End date:")[1].strip()
+            item["end_date"] = end_date_str
+        items.append(item)
+
+    for h in holidays_result.data:
+        hol_date = h["date"]
+        if isinstance(hol_date, str):
+            hol_date = date.fromisoformat(hol_date)
+        if hol_date < today:
+            continue
+        items.append({
+            "date": h["date"],
+            "title": h["name"],
+            "type": "holiday",
+        })
+
+    items.sort(key=lambda x: x["date"])
+
+    return {"items": items}

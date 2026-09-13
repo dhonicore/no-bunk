@@ -1,0 +1,210 @@
+/**
+ * API client for NoBunk V2 backend.
+ *
+ * All HTTP calls and backend→frontend type mapping live here.
+ * No attendance math in TypeScript — the backend owns all calculations.
+ */
+
+import type {
+  SubjectAttendance,
+  AttendanceStatus,
+  DashboardResponse,
+  TodayScheduleResponse,
+  ScheduledCountsResponse,
+  UpcomingResponse,
+} from "../types";
+import { getAccessToken } from "./auth";
+
+// ── Config ────────────────────────────────────────────────────
+
+// Use relative URLs in dev (Vite proxy forwards /api → localhost:8000).
+// In production, set VITE_API_BASE to the backend URL.
+const API_BASE = import.meta.env.VITE_API_BASE ?? "";
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getAccessToken();
+  const headers: Record<string, string> = {
+    ...((init?.headers as Record<string, string>) ?? {}),
+  };
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`API ${res.status}: ${body}`);
+  }
+  return res.json();
+}
+
+// ── Mapping: backend → frontend ───────────────────────────────
+
+function mapStatus(backend: string): AttendanceStatus {
+  if (backend === "danger") return "danger";
+  if (backend === "borderline") return "borderline";
+  return "safe";
+}
+
+function mapSubjectSubject(raw: Record<string, unknown>): SubjectAttendance {
+  return {
+    id: String(raw.subject_id ?? raw.id ?? ""),
+    name: String(raw.name ?? ""),
+    code: String(raw.is_lab ? "LAB" : ""),
+    attended: Number(raw.total_present ?? 0),
+    total: Number(raw.total_conducted ?? 0),
+    percentage: Number(raw.percentage ?? 0),
+    target: 0, // target is per-dashboard, not per-subject
+    safeBunks: Number(raw.can_bunk ?? 0),
+    status: mapStatus(String(raw.status ?? "danger")),
+  };
+}
+
+// ── Public API ────────────────────────────────────────────────
+
+export interface DashboardData {
+  overallPercentage: number;
+  totalConducted: number;
+  totalPresent: number;
+  totalBunksLeft: number;
+  dangerCount: number;
+  totalSubjects: number;
+  target: number;
+  subjects: SubjectAttendance[];
+  userName: string;
+  section: string;
+  batch: string;
+}
+
+export interface TodayScheduleData {
+  date: string;
+  section: string;
+  batch: string | null;
+  isHoliday: boolean;
+  classes: Array<{
+    subjectName: string;
+    subjectId: string;
+    isLab: boolean;
+    startTime: string;
+    endTime: string;
+    room: string;
+    batch: string | null;
+  }>;
+}
+
+export interface TodayRecord {
+  subject_id: string;
+  status: string;
+  date: string;
+}
+
+export async function fetchDashboard(): Promise<DashboardData> {
+  const raw = await apiFetch<DashboardResponse & { subjects?: Record<string, unknown>[] }>(
+    `/api/dashboard`
+  );
+
+  const subjects = (raw.subjects ?? []).map(mapSubjectSubject);
+
+  return {
+    overallPercentage: Number(raw.overall_percentage ?? 0),
+    totalConducted: Number(raw.total_conducted ?? 0),
+    totalPresent: Number(raw.total_present ?? 0),
+    totalBunksLeft: Number(raw.total_bunks_left ?? 0),
+    dangerCount: Number(raw.danger_count ?? 0),
+    totalSubjects: Number(raw.total_subjects ?? 0),
+    target: Number(raw.target ?? 85),
+    subjects,
+    userName: "",
+    section: "",
+    batch: "",
+  };
+}
+
+export async function fetchTodaySchedule(): Promise<TodayScheduleData> {
+  const raw = await apiFetch<TodayScheduleResponse>(`/api/timetable/today`);
+
+  return {
+    date: String(raw.date ?? ""),
+    section: String(raw.section ?? ""),
+    batch: raw.batch ?? null,
+    isHoliday: Boolean(raw.is_holiday),
+    classes: (raw.classes ?? []).map((c) => ({
+      subjectName: String(c.subject_name ?? ""),
+      subjectId: String(c.subject_id ?? ""),
+      isLab: Boolean(c.is_lab),
+      startTime: String(c.start_time ?? ""),
+      endTime: String(c.end_time ?? ""),
+      room: String(c.room ?? ""),
+      batch: c.batch ?? null,
+    })),
+  };
+}
+
+export async function fetchTodayRecords(date: string): Promise<TodayRecord[]> {
+  const raw = await apiFetch<{ date: string; records: TodayRecord[] }>(
+    `/api/attendance/records/today?target_date=${date}`
+  );
+  return raw.records ?? [];
+}
+
+export async function recordAttendance(
+  subjectId: string,
+  date: string,
+  status: "present" | "absent"
+): Promise<void> {
+  await apiFetch(`/api/attendance/record`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      subject_id: subjectId,
+      date,
+      status,
+    }),
+  });
+}
+
+// ── Onboarding API ─────────────────────────────────────────
+
+export async function fetchScheduledCounts(
+  section?: string,
+  batch?: string
+): Promise<ScheduledCountsResponse> {
+  const params = new URLSearchParams();
+  if (section) params.set("section", section);
+  if (batch) params.set("batch", batch);
+  const qs = params.toString();
+  const url = `/api/onboarding/scheduled-counts${qs ? `?${qs}` : ""}`;
+  return apiFetch<ScheduledCountsResponse>(url);
+}
+
+export async function patchUser(
+  data: {
+    name?: string;
+    section?: string;
+    batch?: string;
+    attendance_target?: number;
+    onboarded?: boolean;
+  }
+): Promise<void> {
+  await apiFetch(`/api/users/me`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+export async function setBaselines(
+  baselines: Array<{ subject_id: string; conducted: number; present: number }>
+): Promise<void> {
+  await apiFetch(`/api/attendance/baseline`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ baselines }),
+  });
+}
+
+// ── Upcoming API ─────────────────────────────────────────
+
+export async function fetchUpcoming(semesterId: string): Promise<UpcomingResponse> {
+  return apiFetch<UpcomingResponse>(`/api/upcoming/${semesterId}`);
+}
