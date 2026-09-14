@@ -56,7 +56,11 @@ def safe_bunks(attended: int, total: int, target_pct: float) -> int:
     if target_frac <= 0:
         return 0
 
-    bunks = math.floor((attended / target_frac) - total)
+    # NOTE: tiny epsilon before floor. When the exact answer is an integer,
+    # float noise (e.g. 135 / 0.54 = 249.99999999999997) can sit a hair below
+    # it and floor would undershoot by one class. Rational gaps here are
+    # >> 1e-9, so this only corrects float error.
+    bunks = math.floor((attended / target_frac) - total + 1e-9)
     return max(0, bunks)
 
 
@@ -78,7 +82,11 @@ def recovery_needed(attended: int, total: int, target_pct: float) -> int:
     if percentage(attended, total) >= target_pct:
         return 0
 
-    needed = math.ceil((target_frac * total - attended) / denom)
+    # NOTE: subtract a tiny epsilon before ceil. When the exact answer is
+    # an integer, float noise (e.g. 0.9 * 20 = 18.000000000000004) can push
+    # the quotient a hair above it and ceil would overshoot by one class.
+    # Rational gaps here are >> 1e-9, so this only corrects float error.
+    needed = math.ceil((target_frac * total - attended) / denom - 1e-9)
     return max(0, needed)
 
 
@@ -111,7 +119,12 @@ def subject_attendance(
     total_present = baseline_present + future_present
 
     pct = percentage(total_present, total_conducted)
-    st = status(pct, target_pct)
+    # No classes held yet → there is no attendance to judge. Keep 0.0%
+    # (never NaN) but do NOT flag as below target: a zero-data subject
+    # must not count toward danger_count or render as in-danger.
+    # can_bunk/needs are already 0 here ("nothing to do"), consistent
+    # with the non-alarming status.
+    st = "safe" if total_conducted == 0 else status(pct, target_pct)
     can_bunk = safe_bunks(total_present, total_conducted, target_pct)
     needs = recovery_needed(total_present, total_conducted, target_pct)
 

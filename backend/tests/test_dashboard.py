@@ -98,6 +98,47 @@ def test_engine_offline():
     print("OFFLINE ENGINE TESTS: ALL PASS")
 
 
+def test_zero_conducted_subjects_not_below_target():
+    """
+    Regression: subjects with no classes (0/0) must not count as below target.
+
+    Production case: overall 100% (22/22) with "2 subjects below target" —
+    the 2 culprits had no baseline and no records. 0.0% with no data is
+    not "below target"; only subjects that actually held classes can be.
+    """
+    from app.services.attendance import subject_attendance, overall_attendance
+
+    # 0/0 keeps 0.0% (never NaN) but is not flagged below target
+    s = subject_attendance(0, 0, 0, 0, 85)
+    assert s["percentage"] == 0.0
+    assert s["total_conducted"] == 0
+    assert s["total_present"] == 0
+    assert s["status"] != "danger"
+    assert s["can_bunk"] == 0
+    assert s["needs"] == 0
+
+    # Exact production shape: 9 subjects summing to 22/22 + 2 zero-data ones
+    data = [(4, 4), (3, 3), (2, 2), (1, 1), (5, 5), (2, 2), (1, 1), (3, 3), (1, 1)]
+    stats = [subject_attendance(c, p, 0, 0, 85) for c, p in data]
+    stats += [subject_attendance(0, 0, 0, 0, 85) for _ in range(2)]
+    o = overall_attendance(stats)
+    assert o["total_conducted"] == 22
+    assert o["total_present"] == 22
+    assert o["overall_percentage"] == 100.0
+    assert o["danger_count"] == 0
+    assert o["total_subjects"] == 11
+
+    # A subject WITH classes below target is still counted
+    stats2 = [
+        subject_attendance(8, 8, 0, 0, 85),    # 100% fine
+        subject_attendance(0, 0, 0, 0, 85),    # no data: not counted
+        subject_attendance(10, 7, 0, 0, 85),   # 70% real danger
+    ]
+    o2 = overall_attendance(stats2)
+    assert o2["danger_count"] == 1
+    print("  OK  Zero-data subjects never count as below target")
+
+
 def test_dashboard_live():
     """Test the dashboard endpoint against live Supabase."""
     from fastapi.testclient import TestClient
