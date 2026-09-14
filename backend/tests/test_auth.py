@@ -533,6 +533,47 @@ def test_es256_wrong_issuer_rejected(monkeypatch):
         reset_jwks_cache()
 
 
+def test_jwks_lookup_crash_never_500s(monkeypatch):
+    """Non-JWT exceptions from the JWKS path (stale-PyJWT TypeError,
+    requests transport errors, etc.) must fail closed as 401 JSON —
+    never escape as a 500 (production regression test)."""
+    import app.core.auth as auth_mod
+    from app.core.auth import reset_jwks_cache
+    reset_jwks_cache()
+
+    monkeypatch.setenv("SUPABASE_URL", TEST_SUPABASE_URL)
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", TEST_SECRET)
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    def boom(url):
+        raise TypeError("__init__() got an unexpected keyword argument 'timeout'")
+
+    monkeypatch.setattr(auth_mod, "_get_jwks_client", boom)
+
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key = ec.generate_private_key(ec.SECP256R1())
+    token = jwt.encode(
+        {"sub": VALID_SUB, "iss": TEST_ISSUER, "aud": TEST_AUDIENCE, "exp": int(time.time()) + 3600},
+        key,
+        algorithm="ES256",
+        headers={"kid": "any-kid"},
+    )
+
+    app = FastAPI()
+
+    @app.get("/test")
+    def test_route(authed_user_id: str = Depends(get_current_user_id)):
+        return {"user_id": authed_user_id}
+
+    # raise_server_exceptions=False: a 500 would surface as a response, not a raised error
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.get("/test", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 401, f"Expected 401, got {resp.status_code}"
+    assert "Invalid token" in resp.json()["detail"]
+    print("  OK  JWKS-path crash fails closed as 401 (never 500)")
+
+
 # ═══════════════════════════════════════════════════════════════
 # MAIN
 # ═══════════════════════════════════════════════════════════════

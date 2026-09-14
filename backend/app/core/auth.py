@@ -52,7 +52,9 @@ _jwks_client_url: str | None = None
 def _get_jwks_client(jwks_url: str) -> PyJWKClient:
     global _jwks_client, _jwks_client_url
     if _jwks_client is None or _jwks_client_url != jwks_url:
-        _jwks_client = PyJWKClient(jwks_url, cache_keys=True, timeout=5)
+        # NOTE: no `timeout` kwarg on purpose — older PyJWT versions
+        # reject it with TypeError, which would escape as a 500.
+        _jwks_client = PyJWKClient(jwks_url, cache_keys=True)
         _jwks_client_url = jwks_url
     return _jwks_client
 
@@ -86,12 +88,16 @@ def _decode_token(token: str, settings) -> dict:
     }
 
     # 1. Supabase JWT Signing Keys (ES256): verify with the JWKS public key.
+    # The except-Exception below is deliberate: key lookup involves
+    # network I/O and third-party parsing, any failure of which must
+    # fail CLOSED as 401 (never escape as a 500). The real cause is
+    # logged for production diagnostics.
     if alg in _ASYMMETRIC_ALGS and kid:
         try:
             client = _get_jwks_client(f"{settings.supabase_url}{_JWKS_PATH}")
             signing_key = client.get_signing_key_from_jwt(token)
-        except PyJWKClientError as e:
-            logger.warning("JWKS key lookup failed (kid=%s): %s", kid, type(e).__name__)
+        except Exception as e:
+            logger.warning("JWKS key lookup failed (kid=%s): %s: %s", kid, type(e).__name__, e)
             raise jwt.InvalidTokenError(
                 f"No matching JWKS signing key (kid={kid!r})"
             )
