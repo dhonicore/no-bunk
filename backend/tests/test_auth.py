@@ -20,25 +20,41 @@ from app.core.auth import get_current_user_id
 # ── Test fixtures ─────────────────────────────────────────────
 
 TEST_SECRET = "test-secret-key-for-unit-tests-32bytes!"
+TEST_SUPABASE_URL = "https://test.supabase.co"
+TEST_ISSUER = f"{TEST_SUPABASE_URL}/auth/v1"
+TEST_AUDIENCE = "authenticated"
 VALID_SUB = "11111111-1111-1111-1111-111111111111"
 OTHER_SUB = "22222222-2222-2222-2222-222222222222"
 
 
-def _make_token(sub: str = VALID_SUB, secret: str = TEST_SECRET, exp: int | None = None) -> str:
-    """Create a valid JWT for testing."""
+def _make_token(
+    sub: str = VALID_SUB,
+    secret: str = TEST_SECRET,
+    exp: int | None = None,
+    issuer: str | None = TEST_ISSUER,
+    audience: str | None = TEST_AUDIENCE,
+) -> str:
+    """Create a valid JWT for testing (HS256 legacy path)."""
     payload: dict = {"sub": sub}
     if exp is not None:
         payload["exp"] = exp
     else:
         payload["exp"] = int(time.time()) + 3600  # 1 hour from now
+    if issuer is not None:
+        payload["iss"] = issuer
+    if audience is not None:
+        payload["aud"] = audience
     return jwt.encode(payload, secret, algorithm="HS256")
 
 
 def _setup_app(monkeypatch):
     """Patch settings and create a test app with the real auth dependency."""
     monkeypatch.setenv("SUPABASE_JWT_SECRET", TEST_SECRET)
+    monkeypatch.setenv("SUPABASE_URL", TEST_SUPABASE_URL)
     from app.core.config import get_settings
     get_settings.cache_clear()
+    from app.core.auth import reset_jwks_cache
+    reset_jwks_cache()
 
     app = FastAPI()
 
@@ -147,8 +163,11 @@ def test_different_users_isolated(monkeypatch):
 def test_route_rejects_client_user_id(monkeypatch):
     """Routes use JWT user_id, not a client-supplied path param."""
     monkeypatch.setenv("SUPABASE_JWT_SECRET", TEST_SECRET)
+    monkeypatch.setenv("SUPABASE_URL", TEST_SUPABASE_URL)
     from app.core.config import get_settings
     get_settings.cache_clear()
+    from app.core.auth import reset_jwks_cache
+    reset_jwks_cache()
 
     app = FastAPI()
 
@@ -224,10 +243,20 @@ def _make_es256_jwks_server(monkeypatch):
     return private_key, f"http://127.0.0.1:{port}", server
 
 
-def _make_es256_token(private_key, sub: str, exp: int | None = None) -> str:
+def _make_es256_token(
+    private_key,
+    sub: str,
+    exp: int | None = None,
+    issuer: str | None = None,
+    audience: str | None = TEST_AUDIENCE,
+) -> str:
     """Sign a JWT with ES256 — exactly how Supabase signs tokens."""
     payload: dict = {"sub": sub, "role": "authenticated"}
     payload["exp"] = exp if exp is not None else int(time.time()) + 3600
+    if issuer is not None:
+        payload["iss"] = issuer
+    if audience is not None:
+        payload["aud"] = audience
     return jwt.encode(payload, private_key, algorithm="ES256", headers={"kid": "test-es256-kid"})
 
 
@@ -249,7 +278,7 @@ def test_es256_token_accepted_via_jwks(monkeypatch):
     def test_route(authed_user_id: str = Depends(get_current_user_id)):
         return {"user_id": authed_user_id}
 
-    token = _make_es256_token(private_key, sub=VALID_SUB)
+    token = _make_es256_token(private_key, sub=VALID_SUB, issuer=f"{base_url}/auth/v1")
     try:
         client = TestClient(app)
         resp = client.get("/test", headers={"Authorization": f"Bearer {token}"})
@@ -279,7 +308,9 @@ def test_es256_expired_token_rejected(monkeypatch):
     def test_route(authed_user_id: str = Depends(get_current_user_id)):
         return {"user_id": authed_user_id}
 
-    expired = _make_es256_token(private_key, sub=VALID_SUB, exp=int(time.time()) - 3600)
+    expired = _make_es256_token(
+        private_key, sub=VALID_SUB, exp=int(time.time()) - 3600, issuer=f"{base_url}/auth/v1"
+    )
     try:
         client = TestClient(app)
         resp = client.get("/test", headers={"Authorization": f"Bearer {expired}"})
@@ -313,7 +344,7 @@ def test_es256_wrong_key_rejected(monkeypatch):
     def test_route(authed_user_id: str = Depends(get_current_user_id)):
         return {"user_id": authed_user_id}
 
-    rogue_token = _make_es256_token(rogue_key, sub=VALID_SUB)
+    rogue_token = _make_es256_token(rogue_key, sub=VALID_SUB, issuer=f"{base_url}/auth/v1")
     try:
         client = TestClient(app)
         resp = client.get("/test", headers={"Authorization": f"Bearer {rogue_token}"})
@@ -329,7 +360,10 @@ def test_hs256_fallback_still_works(monkeypatch):
     from app.core.auth import reset_jwks_cache
     reset_jwks_cache()
 
-    # SUPABASE_URL points nowhere (JWKS fetch fails fast) → HS256 fallback
+    # SUPABASE_URL points nowhere (JWKS fetch fails fast) → HS256 fallback.
+    # Token issuer must match the unreachable URL so only the iss check of
+    # the fallback path is exercised.
+    fallback_issuer = "https://jwks-fallback-test.invalid/auth/v1"
     monkeypatch.setenv("SUPABASE_URL", "https://jwks-fallback-test.invalid")
     monkeypatch.setenv("SUPABASE_JWT_SECRET", TEST_SECRET)
     from app.core.config import get_settings
@@ -341,12 +375,162 @@ def test_hs256_fallback_still_works(monkeypatch):
     def test_route(authed_user_id: str = Depends(get_current_user_id)):
         return {"user_id": authed_user_id}
 
-    token = _make_token(sub=VALID_SUB)
+    token = _make_token(sub=VALID_SUB, issuer=fallback_issuer)
     client = TestClient(app)
     resp = client.get("/test", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     assert resp.json()["user_id"] == VALID_SUB
     print("  OK  Legacy HS256 fallback works when JWKS is unreachable")
+
+
+# ═══════════════════════════════════════════════════════════════
+# ISSUER / AUDIENCE / ALGORITHM NEGATIVE TESTS
+# ═══════════════════════════════════════════════════════════════
+
+
+def test_wrong_issuer_rejected(monkeypatch):
+    """Token from a different issuer → 401 (prevents cross-project token reuse)."""
+    app = _setup_app(monkeypatch)
+    client = TestClient(app)
+    token = _make_token(issuer="https://evil-project.supabase.co/auth/v1")
+    resp = client.get("/test", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 401
+    assert "issuer" in resp.json()["detail"].lower()
+    print("  OK  Wrong issuer rejected (401)")
+
+
+def test_wrong_audience_rejected(monkeypatch):
+    """Token with wrong audience → 401."""
+    app = _setup_app(monkeypatch)
+    client = TestClient(app)
+    token = _make_token(audience="not-authenticated")
+    resp = client.get("/test", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 401
+    assert "audience" in resp.json()["detail"].lower()
+    print("  OK  Wrong audience rejected (401)")
+
+
+def test_missing_audience_rejected(monkeypatch):
+    """Token without an audience claim → 401."""
+    app = _setup_app(monkeypatch)
+    client = TestClient(app)
+    token = _make_token(audience=None)
+    resp = client.get("/test", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 401
+    print("  OK  Missing audience rejected (401)")
+
+
+def test_missing_issuer_rejected(monkeypatch):
+    """Token without an issuer claim → 401."""
+    app = _setup_app(monkeypatch)
+    client = TestClient(app)
+    token = _make_token(issuer=None)
+    resp = client.get("/test", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 401
+    print("  OK  Missing issuer rejected (401)")
+
+
+def test_alg_none_rejected(monkeypatch):
+    """Unsigned (alg=none) token → 401."""
+    app = _setup_app(monkeypatch)
+    client = TestClient(app)
+    unsigned = jwt.encode(
+        {"sub": VALID_SUB, "iss": TEST_ISSUER, "aud": TEST_AUDIENCE, "exp": int(time.time()) + 3600},
+        key="",
+        algorithm="none",
+    )
+    resp = client.get("/test", headers={"Authorization": f"Bearer {unsigned}"})
+    assert resp.status_code == 401
+    print("  OK  Unsigned (alg=none) token rejected (401)")
+
+
+def test_hs256_without_secret_rejected(monkeypatch):
+    """HS256 token with no legacy secret configured → 401 (not 500)."""
+    from app.core.auth import reset_jwks_cache
+    reset_jwks_cache()
+
+    monkeypatch.setenv("SUPABASE_URL", "https://jwks-fallback-test.invalid")
+    monkeypatch.delenv("SUPABASE_JWT_SECRET", raising=False)
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    app = FastAPI()
+
+    @app.get("/test")
+    def test_route(authed_user_id: str = Depends(get_current_user_id)):
+        return {"user_id": authed_user_id}
+
+    token = _make_token(sub=VALID_SUB, issuer="https://jwks-fallback-test.invalid/auth/v1")
+    client = TestClient(app)
+    resp = client.get("/test", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 401
+    print("  OK  HS256 token without configured secret rejected (401)")
+
+
+def test_es256_jwks_unreachable_fail_closed(monkeypatch):
+    """ES256 token when JWKS is unreachable → 401 (fail closed, never accept unverified)."""
+    from app.core.auth import reset_jwks_cache
+    reset_jwks_cache()
+
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key = ec.generate_private_key(ec.SECP256R1())
+
+    monkeypatch.setenv("SUPABASE_URL", "https://jwks-fallback-test.invalid")
+    monkeypatch.delenv("SUPABASE_JWT_SECRET", raising=False)
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    app = FastAPI()
+
+    @app.get("/test")
+    def test_route(authed_user_id: str = Depends(get_current_user_id)):
+        return {"user_id": authed_user_id}
+
+    token = jwt.encode(
+        {
+            "sub": VALID_SUB,
+            "iss": "https://jwks-fallback-test.invalid/auth/v1",
+            "aud": TEST_AUDIENCE,
+            "exp": int(time.time()) + 3600,
+        },
+        key,
+        algorithm="ES256",
+        headers={"kid": "some-kid"},
+    )
+    client = TestClient(app)
+    resp = client.get("/test", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 401
+    print("  OK  ES256 token with unreachable JWKS rejected (fail closed, 401)")
+
+
+def test_es256_wrong_issuer_rejected(monkeypatch):
+    """ES256 token with a foreign issuer → 401 (claim checked after signature)."""
+    from app.core.auth import reset_jwks_cache
+    reset_jwks_cache()
+
+    private_key, base_url, server = _make_es256_jwks_server(monkeypatch)
+
+    monkeypatch.setenv("SUPABASE_URL", base_url)
+    monkeypatch.delenv("SUPABASE_JWT_SECRET", raising=False)
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    app = FastAPI()
+
+    @app.get("/test")
+    def test_route(authed_user_id: str = Depends(get_current_user_id)):
+        return {"user_id": authed_user_id}
+
+    foreign = _make_es256_token(private_key, sub=VALID_SUB, issuer="https://evil-project.supabase.co/auth/v1")
+    try:
+        client = TestClient(app)
+        resp = client.get("/test", headers={"Authorization": f"Bearer {foreign}"})
+        assert resp.status_code == 401
+        assert "issuer" in resp.json()["detail"].lower()
+        print("  OK  ES256 token with wrong issuer rejected (401)")
+    finally:
+        server.shutdown()
+        reset_jwks_cache()
 
 
 # ═══════════════════════════════════════════════════════════════

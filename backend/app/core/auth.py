@@ -4,22 +4,45 @@ Supabase JWT authentication dependency for FastAPI.
 Verifies the Bearer token from Supabase Auth and returns the
 authenticated user's UUID (the JWT `sub` claim).
 
-Verification strategy (in order):
-1. Supabase JWT signing keys (ES256) — validated against the project's
-   public JWKS at {SUPABASE_URL}/auth/v1/.well-known/jwks.json.
-   This is how current Supabase projects sign tokens.
-2. Legacy HS256 shared secret — fallback if SUPABASE_JWT_SECRET is set
-   (older Supabase projects, or if signing keys are ever disabled).
+Verification strategy — the token's own `alg`/`kid` headers decide
+which key verifies it (no algorithm confusion, no silent downgrade):
+
+1. ES256 + kid  → Supabase JWT Signing Keys. The public key matching
+   `kid` is fetched from the project's JWKS endpoint
+   ({SUPABASE_URL}/auth/v1/.well-known/jwks.json) and used for
+   signature verification. This is how current Supabase projects
+   sign access tokens.
+2. HS256 (no kid) → legacy HS256 shared secret (SUPABASE_JWT_SECRET).
+   Only for older Supabase projects that predate signing keys.
+
+Both paths validate signature, expiry, issuer
+({SUPABASE_URL}/auth/v1) and audience ("authenticated").
+
+Fail-closed: anything that cannot be positively verified
+(unreachable JWKS, unknown kid, bad signature, wrong iss/aud,
+expired, unsupported alg) raises 401. JWKS transport failures are
+logged as warnings so the real cause is visible in production logs
+instead of surfacing as a misleading "alg not allowed" error.
 
 Also stores the raw access token on request.state.access_token
 so downstream dependencies (e.g. get_user_db) can forward it
 to Supabase PostgREST for RLS enforcement.
 """
 
+import logging
+
 import jwt
 from jwt import PyJWKClient
+from jwt.exceptions import PyJWKClientError
 from fastapi import Request, HTTPException
 from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+_JWKS_PATH = "/auth/v1/.well-known/jwks.json"
+_ASYMMETRIC_ALGS = ("ES256",)
+_EXPECTED_AUDIENCE = "authenticated"
+_CLOCK_SKEW_LEEWAY_S = 10
 
 # Cached JWKS client, keyed by URL so tests/settings changes re-create it
 _jwks_client: PyJWKClient | None = None
@@ -41,33 +64,56 @@ def reset_jwks_cache() -> None:
     _jwks_client_url = None
 
 
-def _decode_token(token: str, settings) -> dict:
-    """Decode and verify a JWT. Tries JWKS (ES256) first, then legacy HS256."""
-    # 1. Supabase JWT signing keys (ES256) via public JWKS
-    try:
-        client = _get_jwks_client(f"{settings.supabase_url}/auth/v1/.well-known/jwks.json")
-        signing_key = client.get_signing_key_from_jwt(token)
-        return jwt.decode(
-            token,
-            signing_key.key,
-            algorithms=["ES256", "HS256"],
-            options={"require": ["sub", "exp"]},
-        )
-    except jwt.ExpiredSignatureError:
-        raise  # expired is expired regardless of signing method
-    except Exception:
-        pass  # fall through to legacy HS256
+def _expected_issuer(settings) -> str:
+    return f"{(settings.supabase_url or '').rstrip('/')}/auth/v1"
 
-    # 2. Legacy HS256 shared secret fallback
-    if settings.supabase_jwt_secret:
+
+def _decode_token(token: str, settings) -> dict:
+    """Decode and verify a JWT against the key its headers name."""
+    try:
+        header = jwt.get_unverified_header(token)
+    except jwt.InvalidTokenError as e:
+        raise jwt.InvalidTokenError(f"Malformed token: {e}")
+
+    alg = header.get("alg")
+    kid = header.get("kid")
+
+    decode_kwargs = {
+        "options": {"require": ["sub", "exp"]},
+        "issuer": _expected_issuer(settings),
+        "audience": _EXPECTED_AUDIENCE,
+        "leeway": _CLOCK_SKEW_LEEWAY_S,
+    }
+
+    # 1. Supabase JWT Signing Keys (ES256): verify with the JWKS public key.
+    if alg in _ASYMMETRIC_ALGS and kid:
+        try:
+            client = _get_jwks_client(f"{settings.supabase_url}{_JWKS_PATH}")
+            signing_key = client.get_signing_key_from_jwt(token)
+        except PyJWKClientError as e:
+            logger.warning("JWKS key lookup failed (kid=%s): %s", kid, type(e).__name__)
+            raise jwt.InvalidTokenError(
+                f"No matching JWKS signing key (kid={kid!r})"
+            )
+        try:
+            return jwt.decode(token, signing_key.key, algorithms=[alg], **decode_kwargs)
+        except (jwt.ExpiredSignatureError, jwt.InvalidIssuerError, jwt.InvalidAudienceError):
+            raise  # definitive verdicts — never fall back on claim failures
+        except jwt.InvalidTokenError as e:
+            raise jwt.InvalidTokenError(f"ES256 signature verification failed: {e}")
+
+    # 2. Legacy HS256 shared secret (older Supabase projects).
+    if alg == "HS256":
+        if not settings.supabase_jwt_secret:
+            raise jwt.InvalidTokenError("HS256 verification not configured")
         return jwt.decode(
             token,
             settings.supabase_jwt_secret,
             algorithms=["HS256"],
-            options={"require": ["sub", "exp"]},
+            **decode_kwargs,
         )
 
-    raise jwt.InvalidTokenError("No valid signing key found")
+    raise jwt.InvalidTokenError(f"Unsupported token algorithm: {alg!r}")
 
 
 def get_current_user_id(request: Request) -> str:

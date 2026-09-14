@@ -35,22 +35,31 @@ from app.core.database import get_user_db, get_db
 # ── Test fixtures ─────────────────────────────────────────────
 
 TEST_SECRET = "test-secret-key-for-unit-tests-32bytes!"
+TEST_SUPABASE_URL = "https://test.supabase.co"
+TEST_ISSUER = f"{TEST_SUPABASE_URL}/auth/v1"
+TEST_AUDIENCE = "authenticated"
 USER_A = "11111111-1111-1111-1111-111111111111"
 USER_B = "22222222-2222-2222-2222-222222222222"
 
 
 def _make_token(sub: str = USER_A, exp: int | None = None) -> str:
-    payload: dict = {"sub": sub}
+    payload: dict = {
+        "sub": sub,
+        "iss": TEST_ISSUER,
+        "aud": TEST_AUDIENCE,
+    }
     payload["exp"] = exp if exp is not None else int(time.time()) + 3600
     return jwt.encode(payload, TEST_SECRET, algorithm="HS256")
 
 
 def _setup_settings(monkeypatch):
     monkeypatch.setenv("SUPABASE_JWT_SECRET", TEST_SECRET)
-    monkeypatch.setenv("SUPABASE_URL", "https://test.supabase.co")
+    monkeypatch.setenv("SUPABASE_URL", TEST_SUPABASE_URL)
     monkeypatch.setenv("SUPABASE_KEY", "test-anon-key")
     from app.core.config import get_settings
     get_settings.cache_clear()
+    from app.core.auth import reset_jwks_cache
+    reset_jwks_cache()
 
 
 class RLSMockClient:
@@ -92,7 +101,13 @@ class RLSMockClient:
     @staticmethod
     def _extract_uid(token: str) -> str | None:
         try:
-            payload = jwt.decode(token, TEST_SECRET, algorithms=["HS256"], options={"verify_exp": False})
+            payload = jwt.decode(
+                token,
+                TEST_SECRET,
+                algorithms=["HS256"],
+                audience=TEST_AUDIENCE,
+                options={"verify_exp": False},
+            )
             return payload.get("sub")
         except Exception:
             return None
