@@ -2,52 +2,62 @@ import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "../../lib/auth";
 import {
   fetchDashboard,
-  fetchTodaySchedule,
-  fetchTodayRecords,
+  fetchTodayForecast,
+  fetchSemesterForecast,
   recordAttendance,
   type DashboardData,
-  type TodayScheduleData,
-  type TodayRecord,
 } from "../../lib/api";
 import { Header } from "./Header";
 import { TodayClasses } from "./TodayClasses";
+import { SemesterSection } from "./SemesterSection";
 import { UpcomingEvents } from "./UpcomingEvents";
 import { BottomNav } from "./BottomNav";
-import type { SubjectAttendance, TodayClass } from "../../types";
+import type {
+  SubjectAttendance,
+  SubjectForecast,
+  TodayClass,
+  TodayForecastResponse,
+} from "../../types";
 
 function joinTodayClasses(
-  schedule: TodayScheduleData,
+  forecast: TodayForecastResponse,
   subjects: SubjectAttendance[],
-  target: number,
-  records: TodayRecord[]
+  target: number
 ): TodayClass[] {
-  const recordMap = new Map(records.map((r) => [r.subject_id, r.status]));
-
-  return schedule.classes.map((c, i) => {
-    const subj = subjects.find((s) => s.id === c.subjectId) ?? {
-      id: c.subjectId,
-      name: c.subjectName,
-      code: c.isLab ? "LAB" : "",
+  return forecast.classes.map((c, i) => {
+    const subj = subjects.find((s) => s.id === c.subject_id) ?? {
+      id: c.subject_id,
+      name: c.subject_name,
+      code: c.is_lab ? "LAB" : "",
       attended: 0,
       total: 0,
-      percentage: 0,
+      percentage: c.current_percentage,
       target,
       safeBunks: 0,
       status: "danger" as const,
     };
 
-    const recStatus = recordMap.get(c.subjectId);
-    const recordedStatus: "present" | "absent" | null =
-      recStatus === "present" ? "present" : recStatus === "absent" ? "absent" : null;
+    // Verdict comes from the backend engine (P/(C+1) vs target).
+    // An already-recorded "present" keeps the safe styling; an
+    // "absent" keeps the danger styling — same as before.
+    const recordedStatus = c.recorded_status;
+    const canBunk =
+      recordedStatus === "present"
+        ? true
+        : recordedStatus === "absent"
+          ? false
+          : c.can_bunk_today;
 
     return {
-      id: `${schedule.date}-${i}`,
-      subject: { ...subj, name: c.subjectName },
-      time: c.startTime,
-      endTime: c.endTime,
+      id: `${forecast.date}-${i}`,
+      subject: { ...subj, name: c.subject_name, percentage: c.current_percentage, target },
+      time: c.start_time,
+      endTime: c.end_time,
       room: c.room,
-      canBunk: recordedStatus === "present" || (recordedStatus === null && subj.safeBunks > 0),
+      canBunk,
       recordedStatus,
+      afterSkipPercentage: c.after_skip_percentage,
+      bunkReason: c.reason,
     };
   });
 }
@@ -59,8 +69,9 @@ type DashboardState =
       phase: "ready";
       dashboard: DashboardData;
       todayClasses: TodayClass[];
-      isHoliday: boolean;
-      scheduleDate: string;
+      todayForecast: TodayForecastResponse;
+      semesterSubjects: SubjectForecast[];
+      semesterTarget: number;
     };
 
 export function Dashboard() {
@@ -71,33 +82,25 @@ export function Dashboard() {
 
   const loadData = useCallback(async () => {
     try {
-      const [dash, schedule] = await Promise.all([
+      const [dash, today, semester] = await Promise.all([
         fetchDashboard(),
-        fetchTodaySchedule(),
+        fetchTodayForecast(),
+        fetchSemesterForecast(),
       ]);
 
       dash.userName = user?.name ?? "";
-      dash.section = "";
-      dash.batch = "";
+      dash.section = today.section;
+      dash.batch = today.batch ?? "";
 
-      // Fetch today's records
-      let records: TodayRecord[] = [];
-      if (schedule.date) {
-        try {
-          records = await fetchTodayRecords(schedule.date);
-        } catch {
-          // Records endpoint may not exist yet; treat as no records
-        }
-      }
-
-      const todayClasses = joinTodayClasses(schedule, dash.subjects, dash.target, records);
+      const todayClasses = joinTodayClasses(today, dash.subjects, dash.target);
 
       setState({
         phase: "ready",
         dashboard: dash,
         todayClasses,
-        isHoliday: schedule.isHoliday,
-        scheduleDate: schedule.date,
+        todayForecast: today,
+        semesterSubjects: semester.subjects,
+        semesterTarget: semester.target,
       });
     } catch (err) {
       setState({
@@ -117,7 +120,7 @@ export function Dashboard() {
       setRecordingId(subjectId);
 
       try {
-        await recordAttendance(subjectId, state.scheduleDate, status);
+        await recordAttendance(subjectId, state.todayForecast.date, status);
         // Refresh dashboard + records
         await loadData();
       } catch (err) {
@@ -175,7 +178,9 @@ export function Dashboard() {
     );
   }
 
-  const { dashboard, todayClasses, isHoliday } = state;
+  const { dashboard, todayClasses, todayForecast, semesterSubjects, semesterTarget } = state;
+
+  const showAsHoliday = todayForecast.is_holiday || todayForecast.is_blackout;
 
   return (
     <div className="min-h-dvh bg-bg pb-16">
@@ -233,11 +238,17 @@ export function Dashboard() {
 
       <TodayClasses
         classes={todayClasses}
-        isHoliday={isHoliday}
+        isHoliday={showAsHoliday}
+        holidayLabel={
+          todayForecast.is_blackout
+            ? (todayForecast.blackout_title ?? "No classes today.")
+            : undefined
+        }
         loading={false}
         recordingId={recordingId}
         onRecord={handleRecord}
       />
+      <SemesterSection subjects={semesterSubjects} target={semesterTarget} />
       <UpcomingEvents />
       <BottomNav />
     </div>

@@ -7,6 +7,7 @@ from app.routes import (
     subjects,
     attendance,
     dashboard,
+    forecast,
     semesters,
     phases,
     timetable,
@@ -39,6 +40,7 @@ def create_app() -> FastAPI:
     app.include_router(subjects.router)
     app.include_router(attendance.router)
     app.include_router(dashboard.router)
+    app.include_router(forecast.router)
     app.include_router(semesters.router)
     app.include_router(phases.router)
     app.include_router(timetable.router)

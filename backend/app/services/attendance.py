@@ -8,9 +8,22 @@ Data flow:
   DB (baselines + records) → Service layer (fetch) → Engine (pure math) → Response
 
 The engine never touches the database directly.
+
+Sections:
+  1. Core math (current percentage, status, safe bunks, recovery)
+  2. Subject-level aggregation
+  3. Overall aggregation
+  4. Phase-aware target
+  5. Timetable helpers (single-day resolution)
+  6. Semester schedule generation (date-range engine — the ONLY source
+     of truth for remaining_classes)
+  7. Exam/event blackouts (IAT, CX test, orientation, exhibition)
+  8. Next-class bunk verdict ("Can I bunk this class?")
+  9. Semester forecast ("How much buffer do I have?")
 """
 
 import math
+from fractions import Fraction
 
 
 # ─── Core math ───────────────────────────────────────────────
@@ -252,11 +265,16 @@ def resolve_today_schedule(
     section: str,
     batch: str | None = None,
     subject_map: dict[str, str] | None = None,
+    blackout_dates: set | None = None,
 ) -> list[dict]:
     """
     Resolve the effective timetable for a given date.
 
-    Priority: holiday → off override → replace_day override → recurring schedule.
+    Priority: blackout (exam/event) → holiday → off override →
+    replace_day override → recurring schedule.
+
+    Each timetable row maps to EXACTLY ONE attendance session: a 2-hour
+    lab block stored as one row resolves to one class, never two.
 
     Args:
         target_date: The date to resolve (datetime.date or ISO string).
@@ -268,6 +286,10 @@ def resolve_today_schedule(
         batch: Batch filter (e.g. "A1"). None returns all batches.
         subject_map: Optional dict mapping subject_id → subject_name.
             When provided, used to resolve subject_name for each entry.
+        blackout_dates: Optional set of dates (date objects or ISO
+            strings) on which no normal attendance classes run
+            (IAT weeks, CX test, orientation, exhibition). When the
+            target date is blacked out, returns [].
 
     Returns:
         List of resolved class slots, each a dict with:
@@ -278,6 +300,15 @@ def resolve_today_schedule(
     # Normalize target_date to a date object for comparison
     if isinstance(target_date, str):
         target_date = _date.fromisoformat(target_date)
+
+    # 0. Exam/event blackout → no normal attendance classes
+    if blackout_dates:
+        normalized_blackouts = {
+            _date.fromisoformat(d) if isinstance(d, str) else d
+            for d in blackout_dates
+        }
+        if target_date in normalized_blackouts:
+            return []
 
     # 1. Holiday → no classes
     if is_holiday(target_date, holidays):
@@ -330,3 +361,307 @@ def resolve_today_schedule(
     # Sort by start_time
     result.sort(key=lambda x: x.get("start_time", ""))
     return result
+
+
+# ─── Exact target arithmetic ─────────────────────────────────
+# Float noise (e.g. 135 / 0.85 = 158.8235294117647) must never flip a
+# bunk/forecast verdict by one class. All threshold DECISIONS below use
+# fractions; floats are only used for 1-decimal DISPLAY percentages.
+
+
+def target_fraction(target_pct: float) -> Fraction:
+    """Exact target fraction. Fraction(str(...)) avoids binary-float noise."""
+    return Fraction(str(float(target_pct))) / 100
+
+
+# ─── Exam / event blackouts ──────────────────────────────────
+# Dates on which NO normal attendance classes run. Derived from the
+# events table (informational rows become schedule facts in exactly one
+# place — here).
+
+# Event categories that suppress normal attendance classes.
+BLACKOUT_CATEGORIES = frozenset({"iat", "exam", "orientation", "exhibition"})
+
+# Categories that NEVER suppress classes (shown in Upcoming only).
+NON_BLACKOUT_CATEGORIES = frozenset({"parents_meet", "general"})
+
+
+def expand_event_blackouts(events: list) -> set:
+    """
+    Derive the set of blackout dates from semester events.
+
+    - "iat" events carry an inclusive range: the row's date is the start
+      and notes contain "End date: YYYY-MM-DD" (see upcoming.py).
+    - "exam" / "orientation" / "exhibition" black out their single date.
+    - Any other category (parents_meet, general, ...) is ignored.
+
+    Accepts dicts or objects with .date / .category / .notes attributes.
+    Dates may be date objects or ISO strings. Returns a set of
+    datetime.date objects.
+    """
+    from datetime import date as _date
+    from datetime import timedelta as _timedelta
+
+    blackouts: set = set()
+    for e in events or []:
+        if isinstance(e, dict):
+            raw_date = e.get("date")
+            category = str(e.get("category", "general"))
+            notes = str(e.get("notes", ""))
+        else:
+            raw_date = getattr(e, "date", None)
+            category = str(getattr(e, "category", "general"))
+            notes = str(getattr(e, "notes", ""))
+
+        if category not in BLACKOUT_CATEGORIES:
+            continue
+        if raw_date is None:
+            continue
+        start = _date.fromisoformat(raw_date) if isinstance(raw_date, str) else raw_date
+
+        end = start
+        if category == "iat" and "End date:" in notes:
+            try:
+                end_str = notes.split("End date:")[1].strip().split()[0]
+                end = _date.fromisoformat(end_str)
+            except (ValueError, IndexError):
+                end = start
+
+        day = start
+        while day <= end:
+            blackouts.add(day)
+            day += _timedelta(days=1)
+
+    return blackouts
+
+
+# ─── Semester schedule generation ────────────────────────────
+# THE single source of truth for "which attendance-bearing sessions
+# exist on which dates". Every remaining/scheduled count in the product
+# must be derived from generate_schedule_range — never from
+# "weekdays × classes-per-weekday" approximations.
+
+
+def generate_schedule_range(
+    start_date,
+    end_date,
+    entries: list[dict],
+    holidays: list[dict],
+    overrides: list[dict],
+    section: str,
+    batch: str | None = None,
+    subject_map: dict[str, str] | None = None,
+    blackout_dates: set | None = None,
+) -> list[dict]:
+    """
+    Generate every attendance-bearing class session in [start_date, end_date].
+
+    For each date: apply blackout → holiday → override → recurring
+    timetable, resolve the student's lab batch, and emit one session
+    per timetable row (a 2-hour lab row is ONE session).
+
+    Dates with no entries defined (e.g. Sundays in the seed data)
+    naturally produce no sessions.
+
+    Each session dict has: date (ISO), day_of_week (0=Mon..6=Sun),
+    effective_day_of_week, subject_id, subject_name, is_lab,
+    start_time, end_time, room, batch.
+    """
+    from datetime import date as _date
+    from datetime import timedelta as _timedelta
+
+    if isinstance(start_date, str):
+        start_date = _date.fromisoformat(start_date)
+    if isinstance(end_date, str):
+        end_date = _date.fromisoformat(end_date)
+    if end_date < start_date:
+        return []
+
+    sessions: list[dict] = []
+    current = start_date
+    while current <= end_date:
+        base_dow = current.weekday()
+        classes = resolve_today_schedule(
+            target_date=current,
+            base_day_of_week=base_dow,
+            entries=entries,
+            holidays=holidays,
+            overrides=overrides,
+            section=section,
+            batch=batch,
+            subject_map=subject_map,
+            blackout_dates=blackout_dates,
+        )
+        effective_dow = effective_day_of_week(current, base_dow, overrides or [])
+        for cls in classes:
+            sessions.append({
+                "date": current.isoformat(),
+                "day_of_week": base_dow,
+                "effective_day_of_week": effective_dow,
+                "subject_id": cls.get("subject_id", ""),
+                "subject_name": cls.get("subject_name", ""),
+                "is_lab": cls.get("is_lab", False),
+                "start_time": cls.get("start_time", ""),
+                "end_time": cls.get("end_time", ""),
+                "room": cls.get("room", ""),
+                "batch": cls.get("batch"),
+            })
+        current += _timedelta(days=1)
+
+    return sessions
+
+
+def count_sessions_by_subject(sessions: list[dict]) -> dict[str, int]:
+    """Count sessions per subject_id from a generated schedule."""
+    counts: dict[str, int] = {}
+    for s in sessions:
+        sid = s.get("subject_id", "")
+        counts[sid] = counts.get(sid, 0) + 1
+    return counts
+
+
+# ─── Next-class bunk verdict ─────────────────────────────────
+# Concept A: "Can I bunk the NEXT class?" — decided by the AFTER-skip
+# fraction P / (C + 1), compared exactly against the target.
+
+
+def can_bunk_next(
+    present: int,
+    conducted: int,
+    target_pct: float,
+) -> dict:
+    """
+    Verdict for skipping exactly one (the next) attendance-bearing class.
+
+    after_skip fraction = P / (C + 1), compared EXACTLY (Fraction) to
+    the target — no float noise, no arbitrary buffers.
+
+    C == 0 is a no-data state (NOT danger): can_bunk is False with a
+    clear reason, never NaN.
+    """
+    has_data = conducted > 0
+    current_pct = percentage(present, conducted)
+    after_skip_pct = round((present / (conducted + 1)) * 100, 1)
+
+    if not has_data:
+        return {
+            "has_data": False,
+            "current_percentage": current_pct,
+            "after_skip_percentage": after_skip_pct,
+            "can_bunk_today": False,
+            "reason": "No attendance recorded yet",
+        }
+
+    target_frac = target_fraction(target_pct)
+    # P / (C + 1) >= T  ⟺  P >= T * (C + 1), exact.
+    safe = Fraction(present, 1) >= target_frac * (conducted + 1)
+    return {
+        "has_data": True,
+        "current_percentage": current_pct,
+        "after_skip_percentage": after_skip_pct,
+        "can_bunk_today": bool(safe),
+        "reason": (
+            f"Skipping drops to {after_skip_pct}% (target {target_pct:g}%)"
+            if safe
+            else f"Skipping drops to {after_skip_pct}% — below target {target_pct:g}%"
+        ),
+    }
+
+
+# ─── Semester forecast ───────────────────────────────────────
+# Concept B: "How many of the R REMAINING classes can I miss and still
+# finish >= target?" — decided over the whole rest of the semester.
+
+
+def semester_forecast(
+    present: int,
+    conducted: int,
+    remaining: int,
+    target_pct: float,
+) -> dict:
+    """
+    Semester-wide forecast for one subject.
+
+    Definitions (R = remaining attendance-bearing sessions):
+      best_final  = (P + R) / (C + R)          (attend everything left)
+      worst_final =  P      / (C + R)          (miss everything left)
+      final(X)    = (P + R - X) / (C + R)      (miss X of the R left)
+
+      max_future_absences = largest X with final(X) >= T
+                          = floor(P + R - T*(C + R)), clamped to [0, R]
+      required_remaining  = smallest k with (P + k)/(C + R) >= T
+                          = ceil(T*(C + R) - P), floored at 0.
+                          When required > R the target is unattainable
+                          even with perfect attendance (attainable=False).
+
+    All threshold decisions use exact Fraction arithmetic; percentages
+    are 1-decimal display values. C + R == 0 is a no-data state.
+    """
+    total = conducted + remaining
+    current_pct = percentage(present, conducted)
+
+    if total == 0:
+        return {
+            "has_data": False,
+            "current_percentage": current_pct,
+            "remaining_classes": 0,
+            "max_future_absences": 0,
+            "required_remaining_attendance": 0,
+            "attainable": True,
+            "best_final_percentage": 0.0,
+            "worst_final_percentage": 0.0,
+            "final_percentage_if_using_budget": 0.0,
+        }
+
+    target_frac = target_fraction(target_pct)
+
+    best_final = round(float(Fraction(present + remaining, total)) * 100, 1)
+    worst_final = round(float(Fraction(present, total)) * 100, 1)
+
+    # Largest X with (P + R - X) / total >= T  ⟺  X <= P + R - T*total.
+    raw = Fraction(present + remaining, 1) - target_frac * total
+    max_absences = max(0, min(remaining, math.floor(raw)))
+
+    # Smallest k with (P + k) / total >= T  ⟺  k >= T*total - P.
+    required = math.ceil(target_frac * total - present)
+    required = max(0, required)
+    attainable = required <= remaining
+
+    final_with_budget = round(
+        float(Fraction(present + remaining - max_absences, total)) * 100, 1
+    )
+
+    return {
+        "has_data": conducted > 0,
+        "current_percentage": current_pct,
+        "remaining_classes": remaining,
+        "max_future_absences": max_absences,
+        "required_remaining_attendance": required,
+        "attainable": attainable,
+        "best_final_percentage": best_final,
+        "worst_final_percentage": worst_final,
+        "final_percentage_if_using_budget": final_with_budget,
+    }
+
+
+def overall_forecast(
+    total_present: int,
+    total_conducted: int,
+    total_remaining: int,
+    target_pct: float,
+) -> dict:
+    """
+    Overall semester forecast.
+
+    Overall is ALWAYS sum(present) / sum(conducted) — never an average
+    of subject percentages. The forecast over remaining sessions reuses
+    semester_forecast on the summed totals.
+    """
+    fc = semester_forecast(total_present, total_conducted, total_remaining, target_pct)
+    return {
+        "total_present": total_present,
+        "total_conducted": total_conducted,
+        "overall_percentage": percentage(total_present, total_conducted),
+        "total_remaining": total_remaining,
+        **{k: v for k, v in fc.items() if k not in ("current_percentage", "has_data")},
+    }

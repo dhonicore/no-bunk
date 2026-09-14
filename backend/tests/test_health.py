@@ -54,3 +54,20 @@ def test_scheduled_counts_route_registered():
     resp = client.get("/api/onboarding/scheduled-counts?section=A&batch=A3")
     assert resp.status_code == 401, f"Expected 401 (route match), got {resp.status_code}"
     print("  OK  /api/onboarding/scheduled-counts registered")
+
+
+def test_forecast_routes_registered():
+    """Forecast endpoints are registered (401 without token, never 404)."""
+    client = TestClient(app)
+    for path in ("/api/forecast/semester", "/api/forecast/today?target_date=2026-09-29"):
+        resp = client.get(path)
+        assert resp.status_code == 401, f"{path}: expected 401, got {resp.status_code}"
+    print("  OK  /api/forecast/semester + /api/forecast/today registered")
+
+
+def test_timetable_week_route_registered():
+    """GET /api/timetable/week is registered (401 without token, never 404)."""
+    client = TestClient(app)
+    resp = client.get("/api/timetable/week")
+    assert resp.status_code == 401, f"Expected 401 (route match), got {resp.status_code}"
+    print("  OK  /api/timetable/week registered")

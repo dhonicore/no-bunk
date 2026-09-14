@@ -21,6 +21,10 @@ export interface TodayClass {
   canBunk: boolean;
   /** null = not yet recorded, "present" | "absent" = already marked today */
   recordedStatus: "present" | "absent" | null;
+  /** Backend-computed after-skip % for THIS next class (P/(C+1)). */
+  afterSkipPercentage: number;
+  /** Backend-computed reason for the verdict. */
+  bunkReason: string;
 }
 
 export interface Event {
@@ -74,6 +78,106 @@ export interface TodayScheduleResponse {
     batch: string | null;
   }>;
   is_holiday: boolean;
+}
+
+// ── Forecast types (backend owns all math) ───────────────────
+
+export interface SubjectForecast {
+  subject_id: string;
+  name: string;
+  is_lab: boolean;
+  present: number;
+  conducted: number;
+  current_percentage: number;
+  status: string;
+  has_data: boolean;
+  remaining_classes: number;
+  max_future_absences: number;
+  required_remaining_attendance: number;
+  attainable: boolean;
+  best_final_percentage: number;
+  worst_final_percentage: number;
+  final_percentage_if_using_budget: number;
+  can_bunk_today: boolean;
+  after_skip_percentage: number;
+  next_class: {
+    date: string;
+    start_time: string;
+    end_time: string;
+    room: string;
+  } | null;
+}
+
+export interface SemesterForecastResponse {
+  target: number;
+  semester: { id: string; start_date: string; end_date: string };
+  as_of: string;
+  subjects: SubjectForecast[];
+  overall: {
+    total_present: number;
+    total_conducted: number;
+    overall_percentage: number;
+    total_remaining: number;
+    max_future_absences: number;
+    required_remaining_attendance: number;
+    attainable: boolean;
+    best_final_percentage: number;
+    worst_final_percentage: number;
+    final_percentage_if_using_budget: number;
+  };
+}
+
+export interface TodayForecastClass {
+  subject_id: string;
+  subject_name: string;
+  is_lab: boolean;
+  start_time: string;
+  end_time: string;
+  room: string;
+  batch: string | null;
+  recorded_status: "present" | "absent" | null;
+  current_percentage: number;
+  after_skip_percentage: number;
+  can_bunk_today: boolean;
+  reason: string;
+}
+
+export interface TodayForecastResponse {
+  date: string;
+  section: string;
+  batch: string | null;
+  is_holiday: boolean;
+  is_blackout: boolean;
+  blackout_title: string | null;
+  effective_day: string | null;
+  is_override: boolean;
+  target: number;
+  classes: TodayForecastClass[];
+}
+
+// ── Timetable types (same backend data as the schedule engine) ──
+
+export interface WeekTimetableDay {
+  day_of_week: number;
+  day_name: string;
+  classes: Array<{
+    subject_id: string;
+    subject_name: string;
+    is_lab: boolean;
+    start_time: string;
+    end_time: string;
+    room: string;
+    batch: string | null;
+    attendance_bearing: boolean;
+  }>;
+}
+
+export interface WeekTimetableResponse {
+  section: string;
+  batch: string | null;
+  semester_start: string;
+  semester_end: string;
+  days: WeekTimetableDay[];
 }
 
 // ── Onboarding types ─────────────────────────────────────────

@@ -3,6 +3,7 @@ import { AuthProvider } from "./lib/auth";
 import { Login } from "./pages/Login";
 import { Onboarding } from "./pages/Onboarding";
 import { AccountIssue } from "./pages/AccountIssue";
+import { Timetable } from "./pages/Timetable";
 import { Dashboard } from "./components/dashboard/Dashboard";
 import { ProtectedRoute } from "./components/auth/ProtectedRoute";
 import { GuestRoute } from "./components/auth/GuestRoute";
@@ -34,6 +35,14 @@ function App() {
           element={
             <ProtectedRoute>
               <Dashboard />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/timetable"
+          element={
+            <ProtectedRoute>
+              <Timetable />
             </ProtectedRoute>
           }
         />

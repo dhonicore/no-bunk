@@ -100,6 +100,10 @@ FROM sem, (VALUES
 ON CONFLICT DO NOTHING;
 
 -- ── 6. Attendance Baselines ──────────────────────────────────
+-- Coherent fixture as of 2026-09-14 (audit-verified): conducted equals
+-- the attendance-bearing sessions the schedule engine generates for
+-- 2026-09-08 → 2026-09-14 per subject (22 total; Mon 14th is a holiday,
+-- so Mon-only subjects sit at 0/0). Present <= conducted throughout.
 INSERT INTO attendance_baselines (user_id, subject_id, conducted, present)
 SELECT
     usr.id,
@@ -109,17 +113,17 @@ SELECT
 FROM usr, sub
 JOIN (
     VALUES
-        ('DSA',                    20, 18),
-        ('DSA Lab',                10,  9),
-        ('DDCO',                   22, 19),
-        ('Java',                   21, 20),
-        ('Java Lab',               10,  8),
-        ('OS',                     20, 15),
-        ('Math',                   22, 17),
-        ('Project Management Lab', 10, 10),
-        ('TYL L3',                 20, 18),
-        ('TYL – Technical Training', 18, 16),
-        ('TYL – Soft Skills',      18, 17)
+        ('DSA',                    4, 3),
+        ('DSA Lab',                0, 0),
+        ('DDCO',                   4, 4),
+        ('Java',                   3, 3),
+        ('Java Lab',               1, 1),
+        ('OS',                     3, 2),
+        ('Math',                   3, 3),
+        ('Project Management Lab', 1, 1),
+        ('TYL L3',                 1, 0),
+        ('TYL – Technical Training', 2, 2),
+        ('TYL – Soft Skills',      0, 0)
 ) AS b(name, conducted, present) ON sub.name = b.name
 ON CONFLICT (user_id, subject_id)
 DO UPDATE SET

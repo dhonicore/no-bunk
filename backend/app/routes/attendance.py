@@ -1,4 +1,4 @@
-from datetime import date as _date, timedelta
+from datetime import date as _date
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
@@ -10,7 +10,8 @@ from app.models.attendance import (
     AttendanceBaselineCreate,
     AttendanceBaselineBulk,
 )
-from app.services.attendance import is_holiday, effective_day_of_week, resolve_today_schedule
+from app.services.attendance import is_holiday, effective_day_of_week
+from app.services.semester import load_semester_context
 
 router = APIRouter(prefix="/api/attendance", tags=["attendance"])
 
@@ -24,66 +25,24 @@ def _validate_user(db, user_id: str, claims: dict | None = None) -> dict:
 
 
 def _count_scheduled_classes(db, semester_id: str, section: str, batch: str | None) -> dict[str, int]:
-    """Count scheduled classes per subject from semester start to today. Reuses timetable engine."""
-    try:
-        sem_result = db.table("semester_config").select("start_date").eq("id", semester_id).execute()
-        semester_start = _date.fromisoformat(sem_result.data[0]["start_date"]) if sem_result.data else None
-    except Exception:
-        return {}
-    if not semester_start:
-        return {}
+    """
+    Count scheduled classes per subject from semester start to today.
 
+    Delegates to the single semester schedule engine (blackouts,
+    holidays, overrides, lab-batch resolution included) — the same
+    source that produces remaining_classes.
+    """
     today = _date.today()
-    if today < semester_start:
+    try:
+        ctx = load_semester_context(db, semester_id)
+    except ValueError:
         return {}
-
+    if today < ctx.start_date:
+        return {}
     try:
-        entries = db.table("timetable_entries").select("*").eq("semester_id", semester_id).execute().data or []
+        return ctx.past_counts(section, batch, today)
     except Exception:
-        entries = []
-
-    try:
-        holidays_raw = db.table("holidays").select("date").eq("semester_id", semester_id).execute().data or []
-        holidays = [{"date": _date.fromisoformat(h["date"]) if isinstance(h["date"], str) else h["date"]} for h in holidays_raw]
-    except Exception:
-        holidays = []
-
-    try:
-        overrides_raw = db.table("timetable_overrides").select("*").eq("semester_id", semester_id).execute().data or []
-        overrides = overrides_raw
-        for o in overrides:
-            if isinstance(o.get("override_date"), str):
-                o["override_date"] = _date.fromisoformat(o["override_date"])
-    except Exception:
-        overrides = []
-
-    try:
-        subjects = db.table("subjects").select("id, name").eq("semester_id", semester_id).execute().data or []
-    except Exception:
-        subjects = []
-    subject_map = {s["id"]: s["name"] for s in subjects}
-
-    counts: dict[str, int] = {s["id"]: 0 for s in subjects}
-    current = semester_start
-    while current <= today:
-        if current.weekday() < 6:
-            classes = resolve_today_schedule(
-                target_date=current,
-                base_day_of_week=current.weekday(),
-                entries=entries,
-                holidays=holidays,
-                overrides=overrides,
-                section=section,
-                batch=batch,
-                subject_map=subject_map,
-            )
-            for cls in classes:
-                sid = cls.get("subject_id", "")
-                if sid in counts:
-                    counts[sid] += 1
-        current += timedelta(days=1)
-
-    return counts
+        return {}
 
 
 def _validate_subject(db, subject_id: str, semester_id: str) -> dict:

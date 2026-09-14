@@ -1,10 +1,10 @@
-from datetime import date, timedelta
+from datetime import date
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
 from app.core.auth import get_current_user_id, get_auth_claims
 from app.routes.users import ensure_user_exists
-from app.services.attendance import resolve_today_schedule
+from app.services.semester import load_semester_context
 
 router = APIRouter(prefix="/api/onboarding", tags=["onboarding"])
 
@@ -34,21 +34,13 @@ def get_scheduled_counts(
     user_section = section or user.get("section", "A")
     user_batch = batch or user.get("batch")
 
-    # ── Fetch semester start ─────────────────────────────────
+    # ── Load the single schedule context ─────────────────────
     try:
-        sem_result = (
-            db.table("semester_config")
-            .select("start_date")
-            .eq("id", semester_id)
-            .execute()
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch semester: {e}")
-
-    if not sem_result.data:
+        ctx = load_semester_context(db, semester_id)
+    except ValueError:
         raise HTTPException(status_code=404, detail="Semester not found")
 
-    semester_start = date.fromisoformat(sem_result.data[0]["start_date"])
+    semester_start = ctx.start_date
     today = date.today()
 
     if today < semester_start:
@@ -58,18 +50,7 @@ def get_scheduled_counts(
             "subjects": [],
         }
 
-    # ── Fetch subjects ───────────────────────────────────────
-    try:
-        subjects_result = (
-            db.table("subjects")
-            .select("id, name, is_lab")
-            .eq("semester_id", semester_id)
-            .execute()
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch subjects: {e}")
-
-    subjects = subjects_result.data or []
+    subjects = ctx.subjects
     if not subjects:
         return {
             "semester_start": semester_start.isoformat(),
@@ -77,67 +58,11 @@ def get_scheduled_counts(
             "subjects": [],
         }
 
-    # ── Fetch timetable, holidays, overrides ─────────────────
-    try:
-        entries_result = (
-            db.table("timetable_entries")
-            .select("*")
-            .eq("semester_id", semester_id)
-            .execute()
-        )
-        entries = entries_result.data or []
-    except Exception:
-        entries = []
-
-    try:
-        holidays_result = (
-            db.table("holidays")
-            .select("date")
-            .eq("semester_id", semester_id)
-            .execute()
-        )
-        holidays = [{"date": date.fromisoformat(h["date"]) if isinstance(h["date"], str) else h["date"]} for h in (holidays_result.data or [])]
-    except Exception:
-        holidays = []
-
-    try:
-        overrides_result = (
-            db.table("timetable_overrides")
-            .select("*")
-            .eq("semester_id", semester_id)
-            .execute()
-        )
-        overrides = overrides_result.data or []
-        for o in overrides:
-            if isinstance(o.get("override_date"), str):
-                o["override_date"] = date.fromisoformat(o["override_date"])
-    except Exception:
-        overrides = []
-
-    # ── Count scheduled classes per subject ──────────────────
-    subject_counts: dict[str, int] = {s["id"]: 0 for s in subjects}
-    subject_map: dict[str, str] = {s["id"]: s["name"] for s in subjects}
-
-    current = semester_start
-    while current <= today:
-        if current.weekday() < 6:  # skip only Sunday
-            classes = resolve_today_schedule(
-                target_date=current,
-                base_day_of_week=current.weekday(),
-                entries=entries,
-                holidays=holidays,
-                overrides=overrides,
-                section=user_section,
-                batch=user_batch,
-                subject_map=subject_map,
-            )
-
-            for cls in classes:
-                sid = cls.get("subject_id", "")
-                if sid in subject_counts:
-                    subject_counts[sid] += 1
-
-        current += timedelta(days=1)
+    # ── Count scheduled classes per subject via the engine ───
+    # Same source as remaining_classes: blackouts, holidays,
+    # overrides and lab-batch resolution all apply. Labs count as
+    # 1 class (one timetable row = one session).
+    subject_counts = ctx.past_counts(user_section, user_batch, today)
 
     # ── Build response ───────────────────────────────────────
     result_subjects = []

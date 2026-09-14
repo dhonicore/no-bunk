@@ -5,9 +5,13 @@ from app.core.database import get_db, get_user_db
 from app.core.auth import get_current_user_id, get_auth_claims
 from app.routes.users import ensure_user_exists
 from app.models.timetable import TimetableEntryCreate, TimetableEntryBulk
+from app.services import attendance as engine
 from app.services.attendance import resolve_today_schedule
+from app.services.semester import blackout_title_for, load_semester_context
 
 router = APIRouter(prefix="/api/timetable", tags=["timetable"])
+
+DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 
 @router.post("")
@@ -74,10 +78,15 @@ def get_today_schedule(
     target_date: str | None = None,
 ):
     """
-    Resolve today's effective timetable for a user.
+    Resolve the effective timetable for a date (default: today).
 
-    Applies: holiday → off → replace_day → recurring schedule.
-    Returns only what the dashboard needs.
+    Uses the single semester schedule engine: blackout (exam/event) →
+    holiday → off → replace_day → recurring schedule. Never looks at
+    plain day-of-week alone, so override dates (e.g. Tue 29 Sep running
+    the Saturday timetable) resolve correctly.
+
+    Returns only what the dashboard needs, plus override metadata so
+    the UI can explain WHY a day looks different.
     """
     # ── Fetch user (provisioning first-time users) ─────────────
     user = ensure_user_exists(db, user_id, get_auth_claims(request))
@@ -97,88 +106,104 @@ def get_today_schedule(
     else:
         resolved_date = _date.today()
 
+    # ── Load the single schedule context ─────────────────────
+    try:
+        ctx = load_semester_context(db, semester_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Semester not found")
+
     base_dow = resolved_date.weekday()  # 0=Mon..6=Sun
 
-    # ── Fetch holidays ───────────────────────────────────────
-    holidays = []
-    try:
-        h_result = (
-            db.table("holidays")
-            .select("date")
-            .eq("semester_id", semester_id)
-            .execute()
-        )
-        holidays = [
-            {"date": _date.fromisoformat(h["date"]) if isinstance(h.get("date"), str) else h["date"]}
-            for h in (h_result.data or [])
-        ]
-    except Exception:
-        pass
-
-    # ── Fetch overrides ──────────────────────────────────────
-    overrides = []
-    try:
-        o_result = (
-            db.table("timetable_overrides")
-            .select("override_date, override_type, target_day_of_week")
-            .eq("semester_id", semester_id)
-            .execute()
-        )
-        overrides = o_result.data or []
-        # Normalize override_date to date objects for comparison
-        for o in overrides:
-            if isinstance(o.get("override_date"), str):
-                o["override_date"] = _date.fromisoformat(o["override_date"])
-    except Exception:
-        pass
-
-    # ── Fetch timetable entries ──────────────────────────────
-    entries = []
-    subject_map: dict[str, str] = {}
-    try:
-        e_result = (
-            db.table("timetable_entries")
-            .select("section, batch, day_of_week, subject_id, start_time, end_time, room, is_lab")
-            .eq("semester_id", semester_id)
-            .eq("section", section)
-            .execute()
-        )
-        entries = e_result.data or []
-    except Exception:
-        pass
-
-    try:
-        s_result = (
-            db.table("subjects")
-            .select("id, name")
-            .eq("semester_id", semester_id)
-            .execute()
-        )
-        subject_map = {s["id"]: s["name"] for s in (s_result.data or [])}
-    except Exception:
-        pass
-
-    # ── Resolve schedule ─────────────────────────────────────
+    # ── Resolve schedule via the engine ──────────────────────
     classes = resolve_today_schedule(
         target_date=resolved_date,
         base_day_of_week=base_dow,
-        entries=entries,
-        holidays=holidays,
-        overrides=overrides,
+        entries=ctx.entries,
+        holidays=ctx.holidays,
+        overrides=ctx.overrides,
         section=section,
         batch=batch,
-        subject_map=subject_map,
+        subject_map=ctx.subject_map,
+        blackout_dates=ctx.blackout_dates,
     )
 
-    is_holiday = len(classes) == 0 and any(
-        (h.get("date") == resolved_date.isoformat() if isinstance(h.get("date"), str) else h.get("date") == resolved_date)
-        for h in holidays
-    )
+    is_holiday = engine.is_holiday(resolved_date, ctx.holidays)
+    in_blackout = resolved_date in ctx.blackout_dates
+    effective_dow = engine.effective_day_of_week(resolved_date, base_dow, ctx.overrides)
 
     return {
         "date": resolved_date.isoformat(),
         "section": section,
         "batch": batch,
         "classes": classes,
-        "is_holiday": is_holiday,
+        "is_holiday": bool(is_holiday),
+        "is_blackout": bool(in_blackout),
+        "blackout_title": blackout_title_for(ctx, resolved_date) if in_blackout else None,
+        "effective_day": engine.day_of_week_name(effective_dow) if effective_dow is not None else None,
+        "is_override": effective_dow is not None and effective_dow != base_dow,
+    }
+
+
+@router.get("/week")
+def get_week_schedule(
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+    db: Client = Depends(get_user_db),
+    section: str | None = None,
+    batch: str | None = None,
+):
+    """
+    Weekly timetable for the student's section/batch.
+
+    Generated from the SAME timetable entries the schedule engine uses —
+    never a hardcoded frontend copy. Each entry maps to exactly one
+    attendance session (2-hour labs are one row = one class). The seed
+    data already excludes non-attendance activities (Project, Club,
+    Music/Yoga, Events), so every row here is attendance-bearing.
+    """
+    user = ensure_user_exists(db, user_id, get_auth_claims(request))
+    use_section = section or user.get("section", "A")
+    # batch=None means "theory only"; default to the student's batch so
+    # their lab rotation resolves to the correct lab subject.
+    use_batch = batch if batch is not None else user.get("batch")
+    semester_id = user.get("semester_id")
+
+    if not semester_id:
+        return {"section": use_section, "batch": use_batch, "days": []}
+
+    try:
+        ctx = load_semester_context(db, semester_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Semester not found")
+
+    days: list[dict] = []
+    for dow in range(7):
+        day_classes = resolve_today_schedule(
+            target_date=_date(2026, 9, 7 + dow),  # Mon 2026-09-07 + dow → dow-aligned
+            base_day_of_week=dow,
+            entries=ctx.entries,
+            holidays=[],
+            overrides=[],
+            section=use_section,
+            batch=use_batch,
+            subject_map=ctx.subject_map,
+        )
+        days.append({
+            "day_of_week": dow,
+            "day_name": DAY_NAMES[dow],
+            "classes": [
+                {
+                    **c,
+                    "attendance_bearing": True,
+                }
+                for c in day_classes
+            ],
+        })
+
+    return {
+        "section": use_section,
+        "batch": use_batch,
+        "semester_start": ctx.start_date.isoformat(),
+        "semester_end": ctx.end_date.isoformat(),
+        "days": days,
     }

@@ -9,7 +9,7 @@ interface TodayClassCardProps {
 }
 
 export function TodayClassCard({ classItem, index, isRecording, onRecord }: TodayClassCardProps) {
-  const { subject, time, endTime, room, canBunk, recordedStatus } = classItem;
+  const { subject, time, endTime, room, canBunk, recordedStatus, afterSkipPercentage, bunkReason } = classItem;
   const isZero = subject.total === 0;
   const isRecorded = recordedStatus !== null;
 
@@ -80,6 +80,21 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
               : "border-danger/30 bg-danger/[0.04]"
           )}
         >
+          {!isRecorded && (
+            <div
+              className={cn(
+                "font-display text-[13px] font-bold uppercase tracking-[0.06em] mb-1",
+                canBunk ? "text-safe" : "text-danger"
+              )}
+            >
+              {canBunk ? "Safe to bunk" : "Don't bunk"} · skip → {afterSkipPercentage}%
+            </div>
+          )}
+          {!isRecorded && bunkReason && (
+            <div className="font-body text-[12px] text-ink-faint mb-2">
+              {bunkReason}
+            </div>
+          )}
           {isRecorded ? (
             <div className="flex items-center justify-between">
               <span

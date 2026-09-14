@@ -14,19 +14,19 @@ import math
 
 DEV_USER_ID = "b0000000-0000-0000-0000-000000000001"
 
-# Expected values from seed data (002_dev_seed.sql):
-# DSA:        18/20  = 90.0%  borderline  bunk=1
-# DSA Lab:     9/10  = 90.0%  borderline  bunk=0
-# DDCO:       19/22  = 86.4%  borderline  bunk=0
-# Java:       20/21  = 95.2%  safe        bunk=2
-# Java Lab:    8/10  = 80.0%  danger      bunk=0
-# OS:         15/20  = 75.0%  danger      bunk=0
-# Math:       17/22  = 77.3%  danger      bunk=0
-# PM Lab:     10/10  = 100.0% safe        bunk=1
-# TYL L3:     18/20  = 90.0%  borderline  bunk=1
-# TYL-TT:     16/18  = 88.9%  borderline  bunk=0
-# TYL-SS:     17/18  = 94.4%  borderline  bunk=2
-# Overall:   167/191 = 87.4%  danger=3    bunk=7
+# Expected values from seed data (002_dev_seed.sql, coherent fixture as of 2026-09-14):
+# DSA:        3/4   = 75.0%  danger      bunk=0
+# DSA Lab:    0/0   = 0.0%   safe*       bunk=0   (*no-data, never danger)
+# DDCO:       4/4   = 100.0% safe        bunk=0
+# Java:       3/3   = 100.0% safe        bunk=0
+# Java Lab:   1/1   = 100.0% safe        bunk=0
+# OS:         2/3   = 66.7%  danger      bunk=0
+# Math:       3/3   = 100.0% safe        bunk=0
+# PM Lab:     1/1   = 100.0% safe        bunk=0
+# TYL L3:     0/1   = 0.0%   danger      bunk=0
+# TYL-TT:     2/2   = 100.0% safe        bunk=0
+# TYL-SS:     0/0   = 0.0%   safe*       bunk=0   (*no-data, never danger)
+# Overall:   19/22  = 86.4%  danger=3    bunk=0
 
 
 def test_engine_offline():

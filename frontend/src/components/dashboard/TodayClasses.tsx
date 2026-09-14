@@ -4,12 +4,13 @@ import { TodayClassCard } from "./TodayClassCard";
 interface TodayClassesProps {
   classes: TodayClass[];
   isHoliday: boolean;
+  holidayLabel?: string;
   loading: boolean;
   recordingId: string | null;
   onRecord: (subjectId: string, status: "present" | "absent") => void;
 }
 
-export function TodayClasses({ classes, isHoliday, loading, recordingId, onRecord }: TodayClassesProps) {
+export function TodayClasses({ classes, isHoliday, holidayLabel, loading, recordingId, onRecord }: TodayClassesProps) {
   if (loading) {
     return (
       <section className="px-4 mb-6">
@@ -33,7 +34,7 @@ export function TodayClasses({ classes, isHoliday, loading, recordingId, onRecor
         </h2>
         <div className="nb-card-static px-5 py-8 text-center">
           <p className="font-display text-[15px] font-bold text-ink mb-1">
-            Holiday today.
+            {holidayLabel ?? "Holiday today."}
           </p>
           <p className="font-body text-[13px] text-ink-faint">
             No classes scheduled.

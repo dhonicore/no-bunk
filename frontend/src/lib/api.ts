@@ -11,6 +11,9 @@ import type {
   DashboardResponse,
   TodayScheduleResponse,
   ScheduledCountsResponse,
+  SemesterForecastResponse,
+  TodayForecastResponse,
+  WeekTimetableResponse,
   UpcomingResponse,
 } from "../types";
 import { getAccessToken } from "./auth";
@@ -129,8 +132,9 @@ export async function fetchDashboard(): Promise<DashboardData> {
   };
 }
 
-export async function fetchTodaySchedule(): Promise<TodayScheduleData> {
-  const raw = await apiFetch<TodayScheduleResponse>(`/api/timetable/today`);
+export async function fetchTodaySchedule(date?: string): Promise<TodayScheduleData> {
+  const qs = date ? `?target_date=${date}` : "";
+  const raw = await apiFetch<TodayScheduleResponse>(`/api/timetable/today${qs}`);
 
   return {
     date: String(raw.date ?? ""),
@@ -147,6 +151,23 @@ export async function fetchTodaySchedule(): Promise<TodayScheduleData> {
       batch: c.batch ?? null,
     })),
   };
+}
+
+// ── Forecast API (single engine verdicts; no math in TypeScript) ──
+
+export async function fetchSemesterForecast(): Promise<SemesterForecastResponse> {
+  return apiFetch<SemesterForecastResponse>(`/api/forecast/semester`);
+}
+
+export async function fetchTodayForecast(date?: string): Promise<TodayForecastResponse> {
+  const qs = date ? `?target_date=${date}` : "";
+  return apiFetch<TodayForecastResponse>(`/api/forecast/today${qs}`);
+}
+
+// ── Timetable API (same backend data as the schedule engine) ──
+
+export async function fetchWeekTimetable(): Promise<WeekTimetableResponse> {
+  return apiFetch<WeekTimetableResponse>(`/api/timetable/week`);
 }
 
 export async function fetchTodayRecords(date: string): Promise<TodayRecord[]> {
