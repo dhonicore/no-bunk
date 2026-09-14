@@ -145,7 +145,7 @@ def test_different_users_isolated(monkeypatch):
 
 
 def test_route_rejects_client_user_id(monkeypatch):
-    """Routes use JWT user_id, not a client-supplied query param."""
+    """Routes use JWT user_id, not a client-supplied path param."""
     monkeypatch.setenv("SUPABASE_JWT_SECRET", TEST_SECRET)
     from app.core.config import get_settings
     get_settings.cache_clear()
@@ -170,6 +170,183 @@ def test_route_rejects_client_user_id(monkeypatch):
     # The JWT sub wins, not the query param
     assert resp.json()["user_id"] == VALID_SUB
     print("  OK  Route uses JWT user_id, rejects client-supplied user_id")
+
+
+# ═══════════════════════════════════════════════════════════════
+# ES256 TESTS (Supabase JWT signing keys — production signing method)
+# ═══════════════════════════════════════════════════════════════
+
+
+def _make_es256_jwks_server(monkeypatch):
+    """Generate an EC keypair and serve a JWKS endpoint locally, like Supabase does."""
+    import threading
+    import base64
+    import json as _json
+    from http.server import HTTPServer, BaseHTTPRequestHandler
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    # Generate ES256 keypair (P-256 curve — same as Supabase)
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    pub_nums = private_key.public_key().public_numbers()
+
+    def _b64url_uint(n: int) -> str:
+        b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+        return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+    jwks = {
+        "keys": [{
+            "kid": "test-es256-kid",
+            "kty": "EC",
+            "alg": "ES256",
+            "use": "sig",
+            "crv": "P-256",
+            "x": _b64url_uint(pub_nums.x),
+            "y": _b64url_uint(pub_nums.y),
+        }]
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(_json.dumps(jwks).encode())
+
+        def log_message(self, *args):
+            pass  # silence request logging
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    return private_key, f"http://127.0.0.1:{port}", server
+
+
+def _make_es256_token(private_key, sub: str, exp: int | None = None) -> str:
+    """Sign a JWT with ES256 — exactly how Supabase signs tokens."""
+    payload: dict = {"sub": sub, "role": "authenticated"}
+    payload["exp"] = exp if exp is not None else int(time.time()) + 3600
+    return jwt.encode(payload, private_key, algorithm="ES256", headers={"kid": "test-es256-kid"})
+
+
+def test_es256_token_accepted_via_jwks(monkeypatch):
+    """ES256 token (Supabase signing keys) is verified via the public JWKS."""
+    from app.core.auth import reset_jwks_cache
+    reset_jwks_cache()
+
+    private_key, base_url, server = _make_es256_jwks_server(monkeypatch)
+
+    monkeypatch.setenv("SUPABASE_URL", base_url)
+    monkeypatch.delenv("SUPABASE_JWT_SECRET", raising=False)
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    app = FastAPI()
+
+    @app.get("/test")
+    def test_route(authed_user_id: str = Depends(get_current_user_id)):
+        return {"user_id": authed_user_id}
+
+    token = _make_es256_token(private_key, sub=VALID_SUB)
+    try:
+        client = TestClient(app)
+        resp = client.get("/test", headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        assert resp.json()["user_id"] == VALID_SUB
+        print("  OK  ES256 token verified via public JWKS (production signing method)")
+    finally:
+        server.shutdown()
+        reset_jwks_cache()
+
+
+def test_es256_expired_token_rejected(monkeypatch):
+    """Expired ES256 token → 401."""
+    from app.core.auth import reset_jwks_cache
+    reset_jwks_cache()
+
+    private_key, base_url, server = _make_es256_jwks_server(monkeypatch)
+
+    monkeypatch.setenv("SUPABASE_URL", base_url)
+    monkeypatch.delenv("SUPABASE_JWT_SECRET", raising=False)
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    app = FastAPI()
+
+    @app.get("/test")
+    def test_route(authed_user_id: str = Depends(get_current_user_id)):
+        return {"user_id": authed_user_id}
+
+    expired = _make_es256_token(private_key, sub=VALID_SUB, exp=int(time.time()) - 3600)
+    try:
+        client = TestClient(app)
+        resp = client.get("/test", headers={"Authorization": f"Bearer {expired}"})
+        assert resp.status_code == 401
+        assert "expired" in resp.json()["detail"].lower()
+        print("  OK  Expired ES256 token rejected (401)")
+    finally:
+        server.shutdown()
+        reset_jwks_cache()
+
+
+def test_es256_wrong_key_rejected(monkeypatch):
+    """ES256 token signed by a different key (kid not in JWKS / bad signature) → 401."""
+    from app.core.auth import reset_jwks_cache
+    reset_jwks_cache()
+
+    private_key, base_url, server = _make_es256_jwks_server(monkeypatch)
+
+    # Generate a DIFFERENT key to sign with — not the one in the JWKS
+    from cryptography.hazmat.primitives.asymmetric import ec
+    rogue_key = ec.generate_private_key(ec.SECP256R1())
+
+    monkeypatch.setenv("SUPABASE_URL", base_url)
+    monkeypatch.delenv("SUPABASE_JWT_SECRET", raising=False)
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    app = FastAPI()
+
+    @app.get("/test")
+    def test_route(authed_user_id: str = Depends(get_current_user_id)):
+        return {"user_id": authed_user_id}
+
+    rogue_token = _make_es256_token(rogue_key, sub=VALID_SUB)
+    try:
+        client = TestClient(app)
+        resp = client.get("/test", headers={"Authorization": f"Bearer {rogue_token}"})
+        assert resp.status_code == 401
+        print("  OK  ES256 token signed by rogue key rejected (401)")
+    finally:
+        server.shutdown()
+        reset_jwks_cache()
+
+
+def test_hs256_fallback_still_works(monkeypatch):
+    """Legacy HS256 secret fallback still functions when JWKS lookup fails."""
+    from app.core.auth import reset_jwks_cache
+    reset_jwks_cache()
+
+    # SUPABASE_URL points nowhere (JWKS fetch fails fast) → HS256 fallback
+    monkeypatch.setenv("SUPABASE_URL", "https://jwks-fallback-test.invalid")
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", TEST_SECRET)
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    app = FastAPI()
+
+    @app.get("/test")
+    def test_route(authed_user_id: str = Depends(get_current_user_id)):
+        return {"user_id": authed_user_id}
+
+    token = _make_token(sub=VALID_SUB)
+    client = TestClient(app)
+    resp = client.get("/test", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 200
+    assert resp.json()["user_id"] == VALID_SUB
+    print("  OK  Legacy HS256 fallback works when JWKS is unreachable")
 
 
 # ═══════════════════════════════════════════════════════════════
