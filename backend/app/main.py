@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+import os
 from app.core.config import get_settings
 from app.routes import (
     users,
@@ -49,7 +50,13 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "version": "2.0.0"}
+        # RENDER_GIT_COMMIT is auto-injected by Render on every deploy,
+        # so this always identifies the exact commit serving traffic.
+        return {
+            "status": "ok",
+            "version": "2.0.0",
+            "commit": os.environ.get("RENDER_GIT_COMMIT", "local"),
+        }
 
     return app
 
