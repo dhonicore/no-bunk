@@ -88,7 +88,6 @@ def get_user_db(
 
     options = SyncClientOptions(
         headers={
-            "apikey": settings.supabase_key,
             "Authorization": f"Bearer {token}",
         }
     )

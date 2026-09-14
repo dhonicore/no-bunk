@@ -269,7 +269,7 @@ def test_get_user_db_creates_client_with_jwt(monkeypatch):
     assert captured["url"] == "https://test.supabase.co"
     assert captured["key"] == "test-anon-key"
     assert captured["options"].headers["Authorization"] == f"Bearer {token}"
-    assert captured["options"].headers["apikey"] == "test-anon-key"
+    assert "apikey" not in captured["options"].headers
     print("  OK  get_user_db creates client with user's JWT")
 
 
