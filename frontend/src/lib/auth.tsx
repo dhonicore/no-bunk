@@ -20,6 +20,9 @@ interface User {
 interface AuthContextValue {
   status: AuthStatus;
   user: User | null;
+  /** Set when the backend reports an account conflict (HTTP 409):
+      this login's email is registered to a different user record. */
+  conflict: string | null;
   login: () => Promise<void>;
   logout: () => Promise<void>;
   completeOnboarding: () => void;
@@ -27,6 +30,14 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+/** Thrown by fetchProfile when the backend reports an account conflict (409). */
+export class ConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConflictError";
+  }
+}
 
 /** Module-level access token for API calls. Updated on every auth change. */
 let currentAccessToken: string | null = null;
@@ -38,6 +49,7 @@ export function getAccessToken(): string | null {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [status, setStatus] = useState<AuthStatus>("loading");
+  const [conflict, setConflict] = useState<string | null>(null);
 
   const fetchProfile = useCallback(async (userId: string): Promise<User> => {
     const { data: sessionData } = await supabase.auth.getSession();
@@ -56,6 +68,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         email: sessionData.session?.user?.email ?? "",
         onboarded: false,
       };
+    }
+
+    if (res.status === 409) {
+      let detail = "This login's email is already registered to a different account.";
+      try {
+        const body = await res.json();
+        if (body?.detail) detail = String(body.detail);
+      } catch {
+        /* keep default */
+      }
+      throw new ConflictError(detail);
     }
 
     if (!res.ok) throw new Error(`Failed to fetch profile: ${res.status}`);
@@ -83,11 +106,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         try {
           const profile = await fetchProfile(session.user.id);
           if (!cancelled) {
+            setConflict(null);
             setUser(profile);
             setStatus("authenticated");
           }
-        } catch {
+        } catch (err) {
           if (!cancelled) {
+            if (err instanceof ConflictError) {
+              setConflict(err.message);
+            } else {
+              setConflict(null);
+            }
             setUser({
               id: session.user.id,
               name: "",
@@ -99,6 +128,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       } else {
         currentAccessToken = null;
+        setConflict(null);
         setStatus("unauthenticated");
       }
     })();
@@ -111,9 +141,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (session?.user) {
           try {
             const profile = await fetchProfile(session.user.id);
+            setConflict(null);
             setUser(profile);
             setStatus("authenticated");
-          } catch {
+          } catch (err) {
+            if (err instanceof ConflictError) {
+              setConflict(err.message);
+            } else {
+              setConflict(null);
+            }
             setUser({
               id: session.user.id,
               name: "",
@@ -124,6 +160,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         } else {
           setUser(null);
+          setConflict(null);
           setStatus("unauthenticated");
         }
       }
@@ -136,6 +173,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [fetchProfile]);
 
   const login = useCallback(async () => {
+    setConflict(null);
     await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
@@ -148,6 +186,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await supabase.auth.signOut();
     currentAccessToken = null;
     setUser(null);
+    setConflict(null);
     setStatus("unauthenticated");
   }, []);
 
@@ -169,7 +208,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ status, user, login, logout, completeOnboarding, refreshProfile }}
+      value={{ status, user, conflict, login, logout, completeOnboarding, refreshProfile }}
     >
       {children}
     </AuthContext.Provider>

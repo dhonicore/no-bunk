@@ -2,6 +2,7 @@ import { Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "./lib/auth";
 import { Login } from "./pages/Login";
 import { Onboarding } from "./pages/Onboarding";
+import { AccountIssue } from "./pages/AccountIssue";
 import { Dashboard } from "./components/dashboard/Dashboard";
 import { ProtectedRoute } from "./components/auth/ProtectedRoute";
 import { GuestRoute } from "./components/auth/GuestRoute";
@@ -36,6 +37,7 @@ function App() {
             </ProtectedRoute>
           }
         />
+        <Route path="/account-issue" element={<AccountIssue />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     </AuthProvider>

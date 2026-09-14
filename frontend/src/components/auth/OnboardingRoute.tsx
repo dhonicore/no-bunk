@@ -2,7 +2,7 @@ import { Navigate } from "react-router-dom";
 import { useAuth } from "../../lib/auth";
 
 export function OnboardingRoute({ children }: { children: React.ReactNode }) {
-  const { status, user } = useAuth();
+  const { status, user, conflict } = useAuth();
 
   if (status === "loading") {
     return (
@@ -16,6 +16,10 @@ export function OnboardingRoute({ children }: { children: React.ReactNode }) {
 
   if (status === "unauthenticated") {
     return <Navigate to="/login" replace />;
+  }
+
+  if (conflict) {
+    return <Navigate to="/account-issue" replace />;
   }
 
   if (user?.onboarded) {

@@ -41,7 +41,7 @@ class _FakeAPIError(Exception):
 
 
 class _FakeTable:
-    """Minimal in-memory PostgREST stand-in: select/insert/update + eq/order."""
+    """Minimal in-memory PostgREST stand-in: select/insert/update/delete + eq/order."""
 
     def __init__(self, db, table):
         self._db = db
@@ -49,6 +49,7 @@ class _FakeTable:
         self._filters: dict = {}
         self._updates: dict | None = None
         self._insert_rows: list | None = None
+        self._is_delete: bool = False
 
     def select(self, *args):
         return self
@@ -66,6 +67,10 @@ class _FakeTable:
 
     def update(self, data):
         self._updates = data
+        return self
+
+    def delete(self):
+        self._is_delete = True
         return self
 
     def execute(self):
@@ -92,17 +97,30 @@ class _FakeTable:
             for r in matched:
                 r.update(self._updates)
             return SimpleNamespace(data=[dict(r) for r in matched])
+        if self._is_delete:
+            remaining = [r for r in rows if not all(r.get(k) == v for k, v in self._filters.items())]
+            self._db.store[self._table] = remaining
+            return SimpleNamespace(data=[])
         matched = [r for r in rows if all(r.get(k) == v for k, v in self._filters.items())]
+        if self._table == "users" and self._db.owner_id is not None:
+            # Simulate RLS 005: this caller only sees their own user row.
+            matched = [r for r in matched if r.get("id") == self._db.owner_id]
         return SimpleNamespace(data=[dict(r) for r in matched])
 
 
 class _FakeDB:
-    """In-memory Supabase client stand-in with race-simulation hooks."""
+    """In-memory Supabase client stand-in with race-simulation hooks.
 
-    def __init__(self, store=None, on_insert=None, fail_insert=False):
+    owner_id set → users SELECTs only return that caller's own row,
+    simulating RLS 005 row invisibility. None → permissive (lax RLS).
+    INSERT email uniqueness is always enforced (Postgres constraint).
+    """
+
+    def __init__(self, store=None, on_insert=None, fail_insert=False, owner_id=None):
         self.store: dict = store or {}
         self.on_insert = on_insert
         self.fail_insert = fail_insert
+        self.owner_id = owner_id
 
     def table(self, name):
         return _FakeTable(self, name)
@@ -312,7 +330,9 @@ def test_email_collision_mismatched_id_returns_409():
     STALE_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
     NEW_SUB = "cccccccc-cccc-cccc-cccc-cccccccccccc"
     EMAIL = "dhoni@cmrit.ac.in"
-    fake_db = _FakeDB()
+    # Owner-scoped fake: the stale row is INVISIBLE to the new sub (RLS 005),
+    # so adoption cannot run — the unique constraint fires instead.
+    fake_db = _FakeDB(owner_id=NEW_SUB)
     fake_db.store["users"] = [{
         "id": STALE_ID, "email": EMAIL, "name": "Stale Seed",
         "section": "A", "batch": "A2", "attendance_target": 85,
@@ -363,6 +383,157 @@ def test_is_email_conflict_detection():
     generic = Exception("connection reset by peer")
     assert _is_email_conflict(generic) is False
     print("  OK  Email-conflict detection is precise (pkey/network pass through)")
+
+
+# ═══════════════════════════════════════════════════════════════
+# VISIBLE-STALE ADOPTION (lax RLS: caller can see the stale row)
+# ═══════════════════════════════════════════════════════════════
+
+ADOPT_STALE_ID = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+ADOPT_NEW_SUB = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+ADOPT_EMAIL = "adoptee@example.com"
+
+
+def _seed_adoptable_store():
+    """Stale onboarded row + 2 baselines + 1 record, all visible (no owner scoping)."""
+    fake_db = _FakeDB()
+    _seed_semester(fake_db.store)
+    fake_db.store["users"] = [{
+        "id": ADOPT_STALE_ID, "email": ADOPT_EMAIL, "name": "Old Name",
+        "section": "A", "batch": "A3", "attendance_target": 80,
+        "onboarded": True, "semester_id": SEMESTER_ID,
+    }]
+    fake_db.store["attendance_baselines"] = [
+        {"id": "bl-1", "user_id": ADOPT_STALE_ID, "subject_id": "s1", "conducted": 10, "present": 8},
+        {"id": "bl-2", "user_id": ADOPT_STALE_ID, "subject_id": "s2", "conducted": 5, "present": 5},
+    ]
+    fake_db.store["attendance_records"] = [
+        {"id": "rec-1", "user_id": ADOPT_STALE_ID, "subject_id": "s1", "date": "2026-09-10", "status": "present"},
+    ]
+    return fake_db
+
+
+def test_adoption_merges_visible_stale_row():
+    """Visible same-email row → merged into canonical sub identity, data preserved."""
+    from app.routes.users import ensure_user_exists
+
+    fake_db = _seed_adoptable_store()
+    claims = {"email": ADOPT_EMAIL, "user_metadata": {"name": "New Name"}}
+    row = ensure_user_exists(fake_db, ADOPT_NEW_SUB, claims)
+
+    # Canonical row: fresh sub, same email, stale profile inherited
+    assert row["id"] == ADOPT_NEW_SUB
+    assert row["email"] == ADOPT_EMAIL
+    assert row["onboarded"] is True
+    assert row["batch"] == "A3"
+    assert row["attendance_target"] == 80
+    assert row["semester_id"] == SEMESTER_ID
+    assert row["name"] == "New Name"  # fresh JWT claim wins for name
+
+    # Exactly one user row left; stale gone
+    assert len(fake_db.store["users"]) == 1
+    assert fake_db.store["users"][0]["id"] == ADOPT_NEW_SUB
+
+    # All children re-pointed with values intact, none deleted
+    for bl in fake_db.store["attendance_baselines"]:
+        assert bl["user_id"] == ADOPT_NEW_SUB
+    assert {(b["subject_id"], b["conducted"], b["present"]) for b in fake_db.store["attendance_baselines"]} == {
+        ("s1", 10, 8), ("s2", 5, 5),
+    }
+    assert len(fake_db.store["attendance_records"]) == 1
+    assert fake_db.store["attendance_records"][0]["user_id"] == ADOPT_NEW_SUB
+    assert fake_db.store["attendance_records"][0]["status"] == "present"
+    print("  OK  Visible stale row adopted: profile inherited, children moved, no loss")
+
+
+def test_adoption_redirect_uses_canonical_onboarded_state():
+    """Adopted onboarded user resolves to onboarded=true → dashboard redirect."""
+    from app.routes.users import ensure_user_exists
+
+    fake_db = _seed_adoptable_store()
+    row = ensure_user_exists(fake_db, ADOPT_NEW_SUB, {"email": ADOPT_EMAIL})
+    assert row["onboarded"] is True
+    # Second login hits the canonical row directly (existing-user path)
+    again = ensure_user_exists(fake_db, ADOPT_NEW_SUB, {"email": ADOPT_EMAIL})
+    assert again == row
+    assert len(fake_db.store["users"]) == 1
+    print("  OK  Adopted user is onboarded → dashboard; repeat login stable")
+
+
+def test_adoption_falls_back_to_name_from_stale():
+    """No name in JWT claims → stale row's name is kept."""
+    from app.routes.users import ensure_user_exists
+
+    fake_db = _seed_adoptable_store()
+    row = ensure_user_exists(fake_db, ADOPT_NEW_SUB, {"email": ADOPT_EMAIL})
+    assert row["name"] == "Old Name"
+    print("  OK  Missing claim name falls back to stale row name")
+
+
+def test_adoption_blocked_when_fresh_identity_owns_rows():
+    """Fresh sub already owning rows → 409, stale untouched (manual merge needed)."""
+    from fastapi import HTTPException
+    from app.routes.users import ensure_user_exists
+
+    fake_db = _seed_adoptable_store()
+    # Simulate pre-existing child rows under the fresh sub (should be
+    # impossible via FK, but the guard must hold regardless).
+    fake_db.store["attendance_baselines"].append(
+        {"id": "bl-x", "user_id": ADOPT_NEW_SUB, "subject_id": "s9", "conducted": 1, "present": 1}
+    )
+    try:
+        ensure_user_exists(fake_db, ADOPT_NEW_SUB, {"email": ADOPT_EMAIL})
+        raise AssertionError("expected 409")
+    except HTTPException as e:
+        assert e.status_code == 409
+    # Nothing modified: stale + its children intact, no canonical row
+    assert len(fake_db.store["users"]) == 1
+    assert fake_db.store["users"][0]["id"] == ADOPT_STALE_ID
+    print("  OK  Adoption blocked when fresh identity owns rows (409, nothing touched)")
+
+
+def test_adoption_via_http_get_me():
+    """End-to-end: GET /me auto-adopts a visible stale row (no 409, no onboarding loop)."""
+    fake_db = _seed_adoptable_store()
+    try:
+        # No owner scoping → stale visible → adoption path (claims empty here
+        # would use placeholder email; inject claims via direct ensure instead).
+        # Use real auth with an HS256 token carrying the colliding email:
+        import time
+        import jwt as pyjwt
+        import os
+        os.environ["SUPABASE_JWT_SECRET"] = "test-secret-32bytes-long-enough!!"
+        os.environ["SUPABASE_URL"] = "https://test.supabase.co"
+        from app.core.config import get_settings
+        get_settings.cache_clear()
+        from app.core.auth import reset_jwks_cache
+        reset_jwks_cache()
+
+        app.dependency_overrides[get_user_db] = lambda: fake_db
+        token = pyjwt.encode(
+            {
+                "sub": ADOPT_NEW_SUB,
+                "email": ADOPT_EMAIL,
+                "user_metadata": {"name": "HTTP Adoptee"},
+                "iss": "https://test.supabase.co/auth/v1",
+                "aud": "authenticated",
+                "exp": int(time.time()) + 3600,
+            },
+            "test-secret-32bytes-long-enough!!",
+            algorithm="HS256",
+        )
+        client = TestClient(app)
+        resp = client.get("/api/users/me", headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 200, resp.text
+        row = resp.json()
+        assert row["id"] == ADOPT_NEW_SUB
+        assert row["email"] == ADOPT_EMAIL
+        assert row["onboarded"] is True
+        assert len(fake_db.store["users"]) == 1
+        print("  OK  GET /me adopts visible stale row end-to-end")
+    finally:
+        app.dependency_overrides.clear()
+        get_settings.cache_clear()
 
 
 def test_scheduled_counts_provisions_missing_user():
