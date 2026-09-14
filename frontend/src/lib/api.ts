@@ -22,7 +22,7 @@ import { getAccessToken } from "./auth";
 
 // Use relative URLs in dev (Vite proxy forwards /api → localhost:8000).
 // In production, set VITE_API_BASE to the backend URL.
-const API_BASE = import.meta.env.VITE_API_BASE ?? "";
+const API_BASE = import.meta.env.VITE_API_BASE ?? (import.meta.env.PROD ? "https://nobunk-v2.onrender.com" : "");
 
 export class ApiError extends Error {
   status: number;

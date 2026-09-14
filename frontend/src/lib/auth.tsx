@@ -56,7 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const token = sessionData.session?.access_token;
     if (!token) throw new Error("No session");
 
-    const API_BASE = import.meta.env.VITE_API_BASE ?? "";
+    const API_BASE = import.meta.env.VITE_API_BASE ?? (import.meta.env.PROD ? "https://nobunk-v2.onrender.com" : "");
     const res = await fetch(`${API_BASE}/api/users/me`, {
       headers: { Authorization: `Bearer ${token}` },
     });
