@@ -31,6 +31,15 @@ OTHER_USER = "44444444-4444-4444-4444-444444444444"
 SEMESTER_ID = "a0000000-0000-0000-0000-000000000001"
 
 
+class _FakeAPIError(Exception):
+    """Duck-typed stand-in for postgrest.APIError (has .code and .message)."""
+
+    def __init__(self, message, code="23505"):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+
+
 class _FakeTable:
     """Minimal in-memory PostgREST stand-in: select/insert/update + eq/order."""
 
@@ -66,6 +75,16 @@ class _FakeTable:
                 self._db.on_insert(self._insert_rows)
             if self._db.fail_insert:
                 raise Exception("duplicate key value violates unique constraint")
+            if self._table == "users":
+                # Enforce users_email_key like Postgres (RLS-invisible rows
+                # still conflict — this is what production does).
+                for row in self._insert_rows:
+                    for existing in rows:
+                        if (existing.get("email") == row.get("email")
+                                and existing.get("id") != row.get("id")):
+                            raise _FakeAPIError(
+                                'duplicate key value violates unique constraint "users_email_key"'
+                            )
             rows.extend(self._insert_rows)
             return SimpleNamespace(data=[dict(r) for r in self._insert_rows])
         if self._updates is not None:
@@ -269,6 +288,81 @@ def test_unauthenticated_me_rejected():
     resp = client.get("/api/users/me")
     assert resp.status_code == 401
     print("  OK  Unauthenticated GET /me still 401")
+
+
+def test_email_collision_mismatched_id_returns_409():
+    """Stale same-email row (different id) → 409, no duplicate, stale untouched.
+
+    Mirrors production: dev-seed row (id=b0000000-...) holds the Google
+    email while the JWT sub is a fresh Supabase UUID. Under RLS the stale
+    row is invisible, so the unique constraint is the conflict signal.
+    """
+    import time
+    import jwt as pyjwt
+
+    # Real auth dependency (not overridden) so claims flow from a real JWT
+    import os
+    os.environ["SUPABASE_JWT_SECRET"] = "test-secret-32bytes-long-enough!!"
+    os.environ["SUPABASE_URL"] = "https://test.supabase.co"
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+    from app.core.auth import reset_jwks_cache
+    reset_jwks_cache()
+
+    STALE_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    NEW_SUB = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+    EMAIL = "dhoni@cmrit.ac.in"
+    fake_db = _FakeDB()
+    fake_db.store["users"] = [{
+        "id": STALE_ID, "email": EMAIL, "name": "Stale Seed",
+        "section": "A", "batch": "A2", "attendance_target": 85,
+        "onboarded": True, "semester_id": SEMESTER_ID,
+    }]
+    try:
+        app.dependency_overrides[get_user_db] = lambda: fake_db
+        token = pyjwt.encode(
+            {
+                "sub": NEW_SUB,
+                "email": EMAIL,
+                "user_metadata": {"name": "Dhoni"},
+                "iss": "https://test.supabase.co/auth/v1",
+                "aud": "authenticated",
+                "exp": int(time.time()) + 3600,
+            },
+            "test-secret-32bytes-long-enough!!",
+            algorithm="HS256",
+        )
+        client = TestClient(app)
+        resp = client.get("/api/users/me", headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 409, resp.text
+        assert "already registered" in resp.json()["detail"]
+        # No duplicate created, stale row byte-identical
+        assert len(fake_db.store["users"]) == 1
+        assert fake_db.store["users"][0]["id"] == STALE_ID
+        assert fake_db.store["users"][0]["onboarded"] is True
+        print("  OK  Email collision → 409, no duplicate, stale row untouched")
+    finally:
+        app.dependency_overrides.clear()
+        get_settings.cache_clear()
+
+
+def test_is_email_conflict_detection():
+    """_is_email_conflict only fires for email unique violations."""
+    from app.routes.users import _is_email_conflict
+
+    email_err = _FakeAPIError(
+        'duplicate key value violates unique constraint "users_email_key"'
+    )
+    assert _is_email_conflict(email_err) is True
+
+    pkey_err = Exception(
+        'duplicate key value violates unique constraint "users_pkey"'
+    )
+    assert _is_email_conflict(pkey_err) is False
+
+    generic = Exception("connection reset by peer")
+    assert _is_email_conflict(generic) is False
+    print("  OK  Email-conflict detection is precise (pkey/network pass through)")
 
 
 def test_scheduled_counts_provisions_missing_user():

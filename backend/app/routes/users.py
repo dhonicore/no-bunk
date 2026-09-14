@@ -11,6 +11,23 @@ router = APIRouter(prefix="/api/users", tags=["users"])
 logger = logging.getLogger(__name__)
 
 
+def _is_email_conflict(error: Exception) -> bool:
+    """
+    True when the DB rejected an INSERT because the email is taken.
+
+    Detected from the Postgres unique-violation (code 23505) naming the
+    users_email_key constraint — the same shape supabase-py surfaces as
+    postgrest.APIError. Duck-typed (getattr) so it works across client
+    versions. The unique constraint is load-bearing here: under RLS the
+    colliding row is invisible to this user, so the constraint — not a
+    pre-INSERT SELECT — is the only reliable conflict signal.
+    """
+    text = str(getattr(error, "message", "")) + str(error)
+    if "users_email_key" in text:
+        return True
+    return getattr(error, "code", None) == "23505" and "email" in text.lower()
+
+
 def _latest_semester_id(db) -> str | None:
     """Return the most recently created semester, or None if there are none."""
     try:
@@ -55,6 +72,12 @@ def ensure_user_exists(db, user_id: str, claims: dict) -> dict:
     modified or duplicated. The INSERT satisfies RLS
     (WITH CHECK auth.uid() = id) because id comes from the verified JWT.
     Retries the SELECT if a concurrent request wins the INSERT race.
+
+    If the email is already registered under a different id (e.g. a
+    leftover seed/dev row), the unique constraint rejects the INSERT:
+    that is translated to 409 Conflict — never a duplicate row, never
+    silent deletion, never an overwrite. An administrator resolves it
+    with a one-time data merge; see MIGRATION_NOTES in the repo.
     """
     try:
         result = db.table("users").select("*").eq("id", user_id).execute()
@@ -64,17 +87,31 @@ def ensure_user_exists(db, user_id: str, claims: dict) -> dict:
     if result.data:
         return result.data[0]
 
+    provision = _provision_defaults(user_id, claims, db)
     insert_error: Exception | None = None
     try:
         created = (
             db.table("users")
-            .insert(_provision_defaults(user_id, claims, db))
+            .insert(provision)
             .execute()
         )
         if created.data:
             logger.info("provisioned first-time user %s", user_id)
             return created.data[0]
     except Exception as e:
+        if _is_email_conflict(e):
+            logger.warning(
+                "provisioning blocked for %s: email %s already registered under a different id",
+                user_id, provision["email"],
+            )
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This login's email address is already registered to a "
+                    "different user account. Please sign in with the original "
+                    "account, or ask an administrator to merge the accounts."
+                ),
+            )
         insert_error = e  # concurrent request may have inserted first — re-read below
 
     try:
