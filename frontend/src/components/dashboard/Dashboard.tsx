@@ -10,7 +10,7 @@ import {
 import { Header } from "./Header";
 import { TodayClasses } from "./TodayClasses";
 import { SemesterSection } from "./SemesterSection";
-import { UpcomingEvents } from "./UpcomingEvents";
+import { UpcomingSchedule } from "./UpcomingSchedule";
 import { BottomNav } from "./BottomNav";
 import type {
   SubjectAttendance,
@@ -249,7 +249,7 @@ export function Dashboard() {
         onRecord={handleRecord}
       />
       <SemesterSection subjects={semesterSubjects} target={semesterTarget} />
-      <UpcomingEvents />
+      <UpcomingSchedule />
       <BottomNav />
     </div>
   );
