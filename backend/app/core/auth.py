@@ -122,6 +122,24 @@ def _decode_token(token: str, settings) -> dict:
     raise jwt.InvalidTokenError(f"Unsupported token algorithm: {alg!r}")
 
 
+def get_auth_claims(request: Request) -> dict:
+    """
+    Return the verified JWT claims (email, user_metadata, ...) for provisioning.
+
+    Reads the raw token stored on request.state.access_token by
+    get_current_user_id and decodes it WITHOUT verification (it was
+    already verified moments ago in the same request). Returns {}
+    when no token is available (e.g. tests that override auth).
+    """
+    token = getattr(request.state, "access_token", None)
+    if not token:
+        return {}
+    try:
+        return jwt.decode(token, options={"verify_signature": False})
+    except jwt.InvalidTokenError:
+        return {}
+
+
 def get_current_user_id(request: Request) -> str:
     """
     Extract and verify the Supabase JWT from the Authorization header.

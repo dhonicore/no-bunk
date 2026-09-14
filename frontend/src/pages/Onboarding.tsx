@@ -158,6 +158,7 @@ export function Onboarding() {
         section: profile.section,
         batch: profile.batch,
         attendance_target: profile.attendanceTarget,
+        onboarded: true,
       });
 
       // 2. Save baselines (only subjects with scheduled_count > 0)
