@@ -1,10 +1,46 @@
+from hashlib import sha256
+from logging import getLogger
+from urllib.parse import urlsplit
+
 from fastapi import Request, HTTPException, Depends
 from supabase import create_client, Client
 from supabase.lib.client_options import SyncClientOptions
 from app.core.config import get_settings
 from app.core.auth import get_current_user_id
 
+logger = getLogger(__name__)
+
 _client: Client | None = None
+_config_diag_logged = False
+
+
+def _log_supabase_config_once() -> None:
+    """Temporary startup diagnostic: key METADATA only, never secrets.
+
+    Logs the project host, key prefix/length/fingerprint and whitespace
+    flags so we can establish exactly what the runtime received.
+    Runs once per process, immediately before the first create_client.
+    """
+    global _config_diag_logged
+    if _config_diag_logged:
+        return
+    _config_diag_logged = True
+    try:
+        settings = get_settings()
+        url = settings.supabase_url or ""
+        key = settings.supabase_key or ""
+        logger.warning(
+            "supabase config diag: host=%s url_ws=%s key_prefix=%s "
+            "key_len=%d key_fp=%s key_ws=%s",
+            urlsplit(url).hostname or "",
+            url != url.strip(),
+            key[:15],
+            len(key),
+            sha256(key.encode()).hexdigest()[:12],
+            key != key.strip(),
+        )
+    except Exception as e:
+        logger.warning("supabase config diag failed: %s: %s", type(e).__name__, e)
 
 
 def get_db() -> Client:
@@ -21,6 +57,7 @@ def get_db() -> Client:
             raise RuntimeError(
                 "SUPABASE_URL and SUPABASE_KEY must be set in .env"
             )
+        _log_supabase_config_once()
         _client = create_client(settings.supabase_url, settings.supabase_key)
     return _client
 
@@ -55,6 +92,7 @@ def get_user_db(
             "Authorization": f"Bearer {token}",
         }
     )
+    _log_supabase_config_once()
     return create_client(settings.supabase_url, settings.supabase_key, options)
 
 
