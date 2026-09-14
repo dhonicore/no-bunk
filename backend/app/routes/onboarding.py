@@ -1,8 +1,9 @@
 from datetime import date, timedelta
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
-from app.core.auth import get_current_user_id
+from app.core.auth import get_current_user_id, get_auth_claims
+from app.routes.users import ensure_user_exists
 from app.services.attendance import resolve_today_schedule
 
 router = APIRouter(prefix="/api/onboarding", tags=["onboarding"])
@@ -10,6 +11,7 @@ router = APIRouter(prefix="/api/onboarding", tags=["onboarding"])
 
 @router.get("/scheduled-counts")
 def get_scheduled_counts(
+    request: Request,
     user_id: str = Depends(get_current_user_id),
     db: Client = Depends(get_user_db),
     section: str | None = None,
@@ -23,21 +25,8 @@ def get_scheduled_counts(
     Labs count as 1 class (not 2 hours).
     TYL entries are excluded when the batch has a lab that day.
     """
-    # ── Fetch user ───────────────────────────────────────────
-    try:
-        user_result = (
-            db.table("users")
-            .select("section, batch, semester_id")
-            .eq("id", user_id)
-            .execute()
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch user: {e}")
-
-    if not user_result.data:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    user = user_result.data[0]
+    # ── Fetch user (provisioning first-time users) ─────────────
+    user = ensure_user_exists(db, user_id, get_auth_claims(request))
     semester_id = user.get("semester_id")
     if not semester_id:
         raise HTTPException(status_code=400, detail="User has no semester assigned")

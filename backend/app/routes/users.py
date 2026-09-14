@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
@@ -5,6 +7,8 @@ from app.core.auth import get_current_user_id, get_auth_claims
 from app.models.user import UserPatch
 
 router = APIRouter(prefix="/api/users", tags=["users"])
+
+logger = logging.getLogger(__name__)
 
 
 def _latest_semester_id(db) -> str | None:
@@ -39,9 +43,13 @@ def _provision_defaults(user_id: str, claims: dict, db) -> dict:
     }
 
 
-def _get_or_create_user(db, user_id: str, claims: dict) -> dict:
+def ensure_user_exists(db, user_id: str, claims: dict) -> dict:
     """
     Return the user's row, creating it on first login.
+
+    This is the single provisioning point for the whole API: every
+    user-scoped route calls it instead of SELECT-and-404, so the
+    invariant "valid auth ⇒ user row exists" always holds.
 
     Only INSERTs when no row exists, so existing users are never
     modified or duplicated. The INSERT satisfies RLS
@@ -51,10 +59,12 @@ def _get_or_create_user(db, user_id: str, claims: dict) -> dict:
     try:
         result = db.table("users").select("*").eq("id", user_id).execute()
     except Exception as e:
+        logger.warning("ensure_user_exists SELECT failed for %s: %s", user_id, e)
         raise HTTPException(status_code=500, detail=f"Failed to fetch user: {e}")
     if result.data:
         return result.data[0]
 
+    insert_error: Exception | None = None
     try:
         created = (
             db.table("users")
@@ -62,17 +72,20 @@ def _get_or_create_user(db, user_id: str, claims: dict) -> dict:
             .execute()
         )
         if created.data:
+            logger.info("provisioned first-time user %s", user_id)
             return created.data[0]
-    except Exception:
-        pass  # concurrent request may have inserted first — re-read below
+    except Exception as e:
+        insert_error = e  # concurrent request may have inserted first — re-read below
 
     try:
         result = db.table("users").select("*").eq("id", user_id).execute()
     except Exception as e:
+        logger.warning("ensure_user_exists re-read failed for %s: %s", user_id, e)
         raise HTTPException(status_code=500, detail=f"Failed to fetch user: {e}")
     if result.data:
         return result.data[0]
-    raise HTTPException(status_code=500, detail="Failed to provision user")
+    logger.warning("provisioning failed for %s: insert error: %s", user_id, insert_error)
+    raise HTTPException(status_code=500, detail=f"Failed to provision user: {insert_error}")
 
 
 @router.get("/me")
@@ -81,7 +94,7 @@ def get_user(
     user_id: str = Depends(get_current_user_id),
     db: Client = Depends(get_user_db),
 ):
-    return _get_or_create_user(db, user_id, get_auth_claims(request))
+    return ensure_user_exists(db, user_id, get_auth_claims(request))
 
 
 @router.patch("/me")
@@ -94,7 +107,7 @@ def patch_user(
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not updates:
         return {"message": "no changes"}
-    _get_or_create_user(db, user_id, get_auth_claims(request))
+    ensure_user_exists(db, user_id, get_auth_claims(request))
     try:
         result = db.table("users").update(updates).eq("id", user_id).execute()
     except Exception as e:

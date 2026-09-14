@@ -1,8 +1,9 @@
 from datetime import date as _date
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_db, get_user_db
-from app.core.auth import get_current_user_id
+from app.core.auth import get_current_user_id, get_auth_claims
+from app.routes.users import ensure_user_exists
 from app.models.timetable import TimetableEntryCreate, TimetableEntryBulk
 from app.services.attendance import resolve_today_schedule
 
@@ -67,6 +68,7 @@ def delete_entry(entry_id: str):
 
 @router.get("/today")
 def get_today_schedule(
+    request: Request,
     user_id: str = Depends(get_current_user_id),
     db: Client = Depends(get_user_db),
     target_date: str | None = None,
@@ -77,16 +79,8 @@ def get_today_schedule(
     Applies: holiday → off → replace_day → recurring schedule.
     Returns only what the dashboard needs.
     """
-    # ── Fetch user ───────────────────────────────────────────
-    try:
-        user_result = db.table("users").select("section, batch, semester_id").eq("id", user_id).execute()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch user: {e}")
-
-    if not user_result.data:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    user = user_result.data[0]
+    # ── Fetch user (provisioning first-time users) ─────────────
+    user = ensure_user_exists(db, user_id, get_auth_claims(request))
     section = user.get("section", "A")
     batch = user.get("batch")
     semester_id = user.get("semester_id")

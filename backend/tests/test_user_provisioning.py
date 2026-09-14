@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from app.core.auth import get_current_user_id
 from app.core.database import get_user_db
 from app.main import app
-from app.routes.users import _provision_defaults, _get_or_create_user
+from app.routes.users import _provision_defaults
 
 
 FRESH_USER = "33333333-3333-3333-3333-333333333333"
@@ -269,3 +269,67 @@ def test_unauthenticated_me_rejected():
     resp = client.get("/api/users/me")
     assert resp.status_code == 401
     print("  OK  Unauthenticated GET /me still 401")
+
+
+def test_scheduled_counts_provisions_missing_user():
+    """Onboarding scheduled-counts auto-provisions instead of 404."""
+    fake_db = _FakeDB()
+    fake_db.store["semester_config"] = [
+        {"id": SEMESTER_ID, "name": "3rd Sem", "start_date": "2026-09-08"}
+    ]
+    fake_db.store["subjects"] = []
+    try:
+        client = _client_for(FRESH_USER, fake_db)
+        resp = client.get(
+            "/api/onboarding/scheduled-counts?section=A&batch=A3",
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["subjects"] == []
+        assert len(fake_db.store["users"]) == 1
+        assert fake_db.store["users"][0]["id"] == FRESH_USER
+        print("  OK  scheduled-counts provisions missing user, no 404")
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_dashboard_provisions_missing_user():
+    """Dashboard auto-provisions instead of 404."""
+    fake_db = _FakeDB()
+    _seed_semester(fake_db.store)
+    try:
+        client = _client_for(FRESH_USER, fake_db)
+        resp = client.get("/api/dashboard", headers={"Authorization": "Bearer x"})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["total_subjects"] == 0
+        assert len(fake_db.store["users"]) == 1
+        print("  OK  Dashboard provisions missing user, no 404")
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_timetable_today_provisions_missing_user():
+    """Timetable today auto-provisions instead of 404."""
+    fake_db = _FakeDB()
+    _seed_semester(fake_db.store)
+    try:
+        client = _client_for(FRESH_USER, fake_db)
+        resp = client.get("/api/timetable/today", headers={"Authorization": "Bearer x"})
+        assert resp.status_code == 200, resp.text
+        assert len(fake_db.store["users"]) == 1
+        print("  OK  Timetable today provisions missing user, no 404")
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_validate_user_provisions():
+    """attendance._validate_user ensures the row instead of 404."""
+    from app.routes.attendance import _validate_user
+
+    fake_db = _FakeDB()
+    _seed_semester(fake_db.store)
+    user = _validate_user(fake_db, FRESH_USER, {"email": "a@x.y"})
+    assert user["id"] == FRESH_USER
+    assert user["email"] == "a@x.y"
+    assert len(fake_db.store["users"]) == 1
+    print("  OK  _validate_user provisions instead of 404")

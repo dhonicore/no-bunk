@@ -1,7 +1,8 @@
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
-from app.core.auth import get_current_user_id
+from app.core.auth import get_current_user_id, get_auth_claims
+from app.routes.users import ensure_user_exists
 from app.services.attendance import (
     subject_attendance,
     overall_attendance,
@@ -13,19 +14,12 @@ router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 @router.get("")
 def get_dashboard(
+    request: Request,
     user_id: str = Depends(get_current_user_id),
     db: Client = Depends(get_user_db),
 ):
-    # ── Fetch user ───────────────────────────────────────────
-    try:
-        user_result = db.table("users").select("*").eq("id", user_id).execute()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch user: {e}")
-
-    if not user_result.data:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    user = user_result.data[0]
+    # ── Fetch user (provisioning first-time users) ─────────────
+    user = ensure_user_exists(db, user_id, get_auth_claims(request))
     user_target = user.get("attendance_target", 85)
     semester_id = user.get("semester_id")
 

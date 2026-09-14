@@ -1,8 +1,9 @@
 from datetime import date as _date, timedelta
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
-from app.core.auth import get_current_user_id
+from app.core.auth import get_current_user_id, get_auth_claims
+from app.routes.users import ensure_user_exists
 from app.models.attendance import (
     AttendanceRecordCreate,
     AttendanceRecordBulk,
@@ -17,15 +18,9 @@ router = APIRouter(prefix="/api/attendance", tags=["attendance"])
 # ─── Helpers ──────────────────────────────────────────────────
 
 
-def _validate_user(db, user_id: str) -> dict:
-    """Fetch and return user, or raise 404."""
-    try:
-        result = db.table("users").select("id, semester_id, section, batch").eq("id", user_id).execute()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch user: {e}")
-    if not result.data:
-        raise HTTPException(status_code=404, detail="User not found")
-    return result.data[0]
+def _validate_user(db, user_id: str, claims: dict | None = None) -> dict:
+    """Fetch and return user, provisioning first-time users instead of 404."""
+    return ensure_user_exists(db, user_id, claims or {})
 
 
 def _count_scheduled_classes(db, semester_id: str, section: str, batch: str | None) -> dict[str, int]:
@@ -213,10 +208,11 @@ def _validate_scheduled(db, semester_id: str, section: str, batch: str | None, s
 @router.post("/baseline")
 def set_baseline(
     payload: AttendanceBaselineBulk,
+    request: Request,
     user_id: str = Depends(get_current_user_id),
     db: Client = Depends(get_user_db),
 ):
-    user = _validate_user(db, user_id)
+    user = _validate_user(db, user_id, get_auth_claims(request))
 
     # Validate conducted <= scheduled_count for each subject
     semester_id = user.get("semester_id")
@@ -291,6 +287,7 @@ def get_baselines(
 @router.post("/record")
 def mark_record(
     record: AttendanceRecordCreate,
+    request: Request,
     user_id: str = Depends(get_current_user_id),
     db: Client = Depends(get_user_db),
 ):
@@ -305,7 +302,7 @@ def mark_record(
     - Status is present or absent
     """
     # 1. Validate user
-    user = _validate_user(db, user_id)
+    user = _validate_user(db, user_id, get_auth_claims(request))
     semester_id = user.get("semester_id")
     section = user.get("section", "A")
     batch = user.get("batch")
@@ -350,11 +347,12 @@ def mark_record(
 @router.post("/record/bulk")
 def mark_records_bulk(
     payload: AttendanceRecordBulk,
+    request: Request,
     user_id: str = Depends(get_current_user_id),
     db: Client = Depends(get_user_db),
 ):
     """Mark multiple attendance records at once. Each record is validated individually."""
-    user = _validate_user(db, user_id)
+    user = _validate_user(db, user_id, get_auth_claims(request))
     semester_id = user.get("semester_id")
     section = user.get("section", "A")
     batch = user.get("batch")
