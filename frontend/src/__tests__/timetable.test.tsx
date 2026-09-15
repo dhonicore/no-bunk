@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Timetable } from '../pages/Timetable';
 import { UpcomingSchedule } from '../components/dashboard/UpcomingSchedule';
-import { fetchWeekTimetable, fetchTodayForecast } from '../lib/api';
+import { fetchWeekTimetable, fetchUpcomingForecast } from '../lib/api';
 import type { WeekTimetableResponse, TodayForecastResponse } from '../types';
 
 /**
@@ -11,18 +11,18 @@ import type { WeekTimetableResponse, TodayForecastResponse } from '../types';
  * - Weekly timetable renders Mon–Sun from GET /api/timetable/week.
  * - Labs are batch-resolved SERVER-side; the UI renders exactly the rows
  *   the backend returns (never another batch's lab, no frontend lab logic).
- * - Upcoming renders per-date backend-resolved schedules
- *   (GET /api/forecast/today per day): override labels, holiday and
- *   blackout states. No date picker anywhere.
+ * - Upcoming renders per-date backend-resolved schedules from a single
+ *   batched GET /api/forecast/upcoming call (no more 7× individual calls).
+ *   override labels, holiday and blackout states. No date picker anywhere.
  */
 
 vi.mock('../lib/api', () => ({
   fetchWeekTimetable: vi.fn(),
-  fetchTodayForecast: vi.fn(),
+  fetchUpcomingForecast: vi.fn(),
 }));
 
 const mockedWeek = vi.mocked(fetchWeekTimetable);
-const mockedToday = vi.mocked(fetchTodayForecast);
+const mockedUpcoming = vi.mocked(fetchUpcomingForecast);
 
 function weekDay(
   dow: number,
@@ -171,19 +171,27 @@ describe('UpcomingSchedule (date-resolved)', () => {
       { subject_id: 'math', subject_name: 'Math', is_lab: false, start_time: '08:00', end_time: '09:00', room: 'Room 301', batch: null, recorded_status: null, current_percentage: 100, after_skip_percentage: 75, can_bunk_today: false, reason: 'x' },
       { subject_id: 'ddco', subject_name: 'DDCO', is_lab: false, start_time: '09:00', end_time: '10:00', room: 'Room 301', batch: null, recorded_status: null, current_percentage: 100, after_skip_percentage: 80, can_bunk_today: false, reason: 'x' },
     ];
-    mockedToday.mockImplementation(async (iso?: string) => {
-      const n = mockedToday.mock.calls.length;
-      const d = iso ?? `2026-09-${14 + n}`;
-      if (n === 1)
-        return todayPayload(d, { is_override: true, effective_day: 'saturday', classes: sat as never });
-      if (n === 2) return todayPayload(d, { is_holiday: true });
-      if (n === 3)
-        return todayPayload(d, {
-          is_blackout: true,
-          blackout_title: 'IAT-1 (BE-I, III, V sem.)',
-        });
-      return todayPayload(d, { effective_day: 'tuesday', classes: tue as never });
-    });
+
+    const today = new Date();
+    const days: TodayForecastResponse[] = [];
+    for (let i = 1; i <= 7; i++) {
+      const t = new Date(today);
+      t.setDate(today.getDate() + i);
+      const m = String(t.getMonth() + 1).padStart(2, '0');
+      const d = String(t.getDate()).padStart(2, '0');
+      const iso = `${t.getFullYear()}-${m}-${d}`;
+
+      if (i === 1) {
+        days.push(todayPayload(iso, { is_override: true, effective_day: 'saturday', classes: sat as never }));
+      } else if (i === 2) {
+        days.push(todayPayload(iso, { is_holiday: true }));
+      } else if (i === 3) {
+        days.push(todayPayload(iso, { is_blackout: true, blackout_title: 'IAT-1 (BE-I, III, V sem.)' }));
+      } else {
+        days.push(todayPayload(iso, { effective_day: 'tuesday', classes: tue as never }));
+      }
+    }
+    mockedUpcoming.mockResolvedValue({ days });
   }
 
   it('shows override labels instead of the plain weekday timetable', async () => {
@@ -207,17 +215,12 @@ describe('UpcomingSchedule (date-resolved)', () => {
     expect(screen.getAllByText(/No attendance classes/).length).toBeGreaterThanOrEqual(1);
   });
 
-  it('fetches 7 upcoming dates (date-resolved, not weekday-derived)', async () => {
+  it('fetches upcoming via batched endpoint (single request, not 7 individual)', async () => {
     mockSevenDays();
     render(<UpcomingSchedule />);
 
-    await waitFor(() => expect(mockedToday).toHaveBeenCalledTimes(7));
-    const args = mockedToday.mock.calls.map((c) => String(c[0]));
-    const today = new Date();
-    const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    // 7 distinct future dates, starting tomorrow.
-    expect(new Set(args).size).toBe(7);
-    for (const a of args) expect(a > iso).toBe(true);
+    await waitFor(() => expect(mockedUpcoming).toHaveBeenCalledTimes(1));
+    expect(mockedUpcoming).toHaveBeenCalledWith(7);
   });
 
   it('renders each resolved day with its backend classes', async () => {

@@ -7,7 +7,7 @@ from app.routes.users import ensure_user_exists
 from app.models.timetable import TimetableEntryCreate, TimetableEntryBulk
 from app.services import attendance as engine
 from app.services.attendance import resolve_today_schedule
-from app.services.semester import blackout_title_for, load_semester_context
+from app.services.semester import blackout_title_for, load_semester_context, invalidate_semester_cache
 
 router = APIRouter(prefix="/api/timetable", tags=["timetable"])
 
@@ -28,6 +28,7 @@ def create_entry(payload: TimetableEntryCreate):
         "room": payload.room,
         "is_lab": payload.is_lab,
     }).execute()
+    invalidate_semester_cache(payload.semester_id)
     return {"message": "entry created", "data": result.data[0]}
 
 
@@ -48,6 +49,8 @@ def create_entries_bulk(payload: TimetableEntryBulk):
             "is_lab": e.is_lab,
         })
     result = db.table("timetable_entries").insert(rows).execute()
+    if payload.entries:
+        invalidate_semester_cache(payload.entries[0].semester_id)
     return {"message": "entries created", "count": len(result.data or [])}
 
 
@@ -67,6 +70,7 @@ def get_timetable(semester_id: str, section: str | None = None, batch: str | Non
 def delete_entry(entry_id: str):
     db = get_db()
     db.table("timetable_entries").delete().eq("id", entry_id).execute()
+    invalidate_semester_cache()
     return {"message": "entry deleted"}
 
 

@@ -4,6 +4,7 @@ import {
   useState,
   useCallback,
   useEffect,
+  useMemo,
   type ReactNode,
 } from "react";
 import { supabase } from "./supabase";
@@ -46,65 +47,75 @@ export function getAccessToken(): string | null {
   return currentAccessToken;
 }
 
+const API_BASE =
+  import.meta.env.VITE_API_BASE ??
+  (import.meta.env.PROD ? "https://nobunk-v2.onrender.com" : "");
+
+/**
+ * Core profile fetch — accepts a pre-fetched token to avoid duplicate
+ * getSession() calls.  The callers (mount effect, onAuthStateChange,
+ * refreshProfile) all already have the session, so they pass the token
+ * directly.
+ */
+async function fetchProfileWithToken(
+  userId: string,
+  token: string,
+): Promise<User> {
+  const res = await fetch(`${API_BASE}/api/users/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (res.status === 404) {
+    return { id: userId, name: "", email: "", onboarded: false };
+  }
+
+  if (res.status === 409) {
+    let detail =
+      "This login's email address is already registered to a different account.";
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {
+      /* keep default */
+    }
+    throw new ConflictError(detail);
+  }
+
+  if (!res.ok) throw new Error(`Failed to fetch profile: ${res.status}`);
+
+  const profile = await res.json();
+  return {
+    id: userId,
+    name: profile.name ?? "",
+    email: profile.email ?? "",
+    onboarded: profile.onboarded ?? false,
+  };
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [conflict, setConflict] = useState<string | null>(null);
 
-  const fetchProfile = useCallback(async (userId: string): Promise<User> => {
-    const { data: sessionData } = await supabase.auth.getSession();
-    const token = sessionData.session?.access_token;
-    if (!token) throw new Error("No session");
-
-    const API_BASE = import.meta.env.VITE_API_BASE ?? (import.meta.env.PROD ? "https://nobunk-v2.onrender.com" : "");
-    const res = await fetch(`${API_BASE}/api/users/me`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-
-    if (res.status === 404) {
-      return {
-        id: userId,
-        name: "",
-        email: sessionData.session?.user?.email ?? "",
-        onboarded: false,
-      };
-    }
-
-    if (res.status === 409) {
-      let detail = "This login's email is already registered to a different account.";
-      try {
-        const body = await res.json();
-        if (body?.detail) detail = String(body.detail);
-      } catch {
-        /* keep default */
-      }
-      throw new ConflictError(detail);
-    }
-
-    if (!res.ok) throw new Error(`Failed to fetch profile: ${res.status}`);
-
-    const profile = await res.json();
-    return {
-      id: userId,
-      name: profile.name ?? "",
-      email: profile.email ?? sessionData.session?.user?.email ?? "",
-      onboarded: profile.onboarded ?? false,
-    };
-  }, []);
-
-  // Restore session on mount
+  // Restore session on mount — single getSession() call, token passed
+  // directly to fetchProfileWithToken (no second getSession).
   useEffect(() => {
     let cancelled = false;
 
     (async () => {
-      const { data: { session } } = await supabase.auth.getSession();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
 
       if (cancelled) return;
 
       if (session?.user) {
         currentAccessToken = session.access_token;
         try {
-          const profile = await fetchProfile(session.user.id);
+          const profile = await fetchProfileWithToken(
+            session.user.id,
+            session.access_token,
+          );
           if (!cancelled) {
             setConflict(null);
             setUser(profile);
@@ -112,11 +123,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         } catch (err) {
           if (!cancelled) {
-            if (err instanceof ConflictError) {
-              setConflict(err.message);
-            } else {
-              setConflict(null);
-            }
+            setConflict(
+              err instanceof ConflictError ? err.message : null,
+            );
             setUser({
               id: session.user.id,
               name: "",
@@ -134,51 +143,50 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })();
 
     // Listen for auth state changes (token refresh, sign out, etc.)
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (_event, session) => {
-        currentAccessToken = session?.access_token ?? null;
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (_event, session) => {
+      currentAccessToken = session?.access_token ?? null;
 
-        if (session?.user) {
-          try {
-            const profile = await fetchProfile(session.user.id);
-            setConflict(null);
-            setUser(profile);
-            setStatus("authenticated");
-          } catch (err) {
-            if (err instanceof ConflictError) {
-              setConflict(err.message);
-            } else {
-              setConflict(null);
-            }
-            setUser({
-              id: session.user.id,
-              name: "",
-              email: session.user.email ?? "",
-              onboarded: false,
-            });
-            setStatus("authenticated");
-          }
-        } else {
-          setUser(null);
+      if (session?.user) {
+        try {
+          const profile = await fetchProfileWithToken(
+            session.user.id,
+            session.access_token,
+          );
           setConflict(null);
-          setStatus("unauthenticated");
+          setUser(profile);
+          setStatus("authenticated");
+        } catch (err) {
+          setConflict(
+            err instanceof ConflictError ? err.message : null,
+          );
+          setUser({
+            id: session.user.id,
+            name: "",
+            email: session.user.email ?? "",
+            onboarded: false,
+          });
+          setStatus("authenticated");
         }
+      } else {
+        setUser(null);
+        setConflict(null);
+        setStatus("unauthenticated");
       }
-    );
+    });
 
     return () => {
       cancelled = true;
       subscription.unsubscribe();
     };
-  }, [fetchProfile]);
+  }, []); // stable — no deps, runs once
 
   const login = useCallback(async () => {
     setConflict(null);
     await supabase.auth.signInWithOAuth({
       provider: "google",
-      options: {
-        redirectTo: window.location.origin,
-      },
+      options: { redirectTo: window.location.origin },
     });
   }, []);
 
@@ -191,27 +199,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const completeOnboarding = useCallback(() => {
-    setUser((prev) => {
-      if (!prev) return prev;
-      return { ...prev, onboarded: true };
-    });
+    setUser((prev) => (prev ? { ...prev, onboarded: true } : prev));
   }, []);
 
   const refreshProfile = useCallback(async () => {
-    const { data: { session } } = await supabase.auth.getSession();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
     if (session?.user) {
       currentAccessToken = session.access_token;
-      const profile = await fetchProfile(session.user.id);
+      const profile = await fetchProfileWithToken(
+        session.user.id,
+        session.access_token,
+      );
       setUser(profile);
     }
-  }, [fetchProfile]);
+  }, []);
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      status,
+      user,
+      conflict,
+      login,
+      logout,
+      completeOnboarding,
+      refreshProfile,
+    }),
+    [status, user, conflict, login, logout, completeOnboarding, refreshProfile],
+  );
 
   return (
-    <AuthContext.Provider
-      value={{ status, user, conflict, login, logout, completeOnboarding, refreshProfile }}
-    >
-      {children}
-    </AuthContext.Provider>
+    <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
   );
 }
 

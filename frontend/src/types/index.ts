@@ -207,3 +207,9 @@ export interface UpcomingItem {
 export interface UpcomingResponse {
   items: UpcomingItem[];
 }
+
+// ── Batched upcoming forecast (single-request replacement for 7× /forecast/today) ──
+
+export interface UpcomingForecastResponse {
+  days: TodayForecastResponse[];
+}

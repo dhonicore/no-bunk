@@ -13,6 +13,7 @@ No formulas here — only fetch, delegate, shape.
 """
 
 from datetime import date as _date
+from datetime import timedelta as _timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from supabase import Client
@@ -242,3 +243,71 @@ def get_today_forecast(
         "target": target,
         "classes": out_classes,
     }
+
+
+@router.get("/upcoming")
+def get_upcoming_forecast(
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+    db: Client = Depends(get_user_db),
+    days: int = 7,
+):
+    """
+    Batched upcoming schedule for the next N days (default 7).
+
+    Loads semester context ONCE and resolves each day from the same
+    context — eliminates 7× redundant DB roundtrips that the
+    individual /api/forecast/today?target_date=X pattern caused.
+    """
+    user = ensure_user_exists(db, user_id, get_auth_claims(request))
+    user_target = user.get("attendance_target", 85)
+    semester_id = user.get("semester_id")
+    section = user.get("section", "A")
+    batch = user.get("batch")
+
+    if not semester_id:
+        return {"days": []}
+
+    target = _resolve_target(db, semester_id, user_target)
+
+    try:
+        ctx = load_semester_context(db, semester_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Semester not found")
+
+    today = _date.today()
+
+    out_days = []
+    for offset in range(1, max(1, min(days, 14)) + 1):
+        resolved = today + _timedelta(days=offset)
+
+        classes = engine.resolve_today_schedule(
+            target_date=resolved,
+            base_day_of_week=resolved.weekday(),
+            entries=ctx.entries,
+            holidays=ctx.holidays,
+            overrides=ctx.overrides,
+            section=section,
+            batch=batch,
+            subject_map=ctx.subject_map,
+            blackout_dates=ctx.blackout_dates,
+        )
+
+        is_holiday = engine.is_holiday(resolved, ctx.holidays)
+        in_blackout = resolved in ctx.blackout_dates
+        effective_dow = engine.effective_day_of_week(resolved, resolved.weekday(), ctx.overrides)
+
+        out_days.append({
+            "date": resolved.isoformat(),
+            "section": section,
+            "batch": batch,
+            "is_holiday": bool(is_holiday),
+            "is_blackout": bool(in_blackout),
+            "blackout_title": blackout_title_for(ctx, resolved) if in_blackout else None,
+            "effective_day": engine.day_of_week_name(effective_dow) if effective_dow is not None else None,
+            "is_override": effective_dow is not None and effective_dow != resolved.weekday(),
+            "target": target,
+            "classes": classes,
+        })
+
+    return {"days": out_days}

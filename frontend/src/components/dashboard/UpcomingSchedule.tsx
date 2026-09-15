@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { fetchTodayForecast } from "../../lib/api";
+import { fetchUpcomingForecast } from "../../lib/api";
 import { cn } from "../../lib/utils";
 import type { TodayForecastResponse } from "../../types";
 
@@ -8,27 +8,13 @@ const UPCOMING_DAYS = 7;
 /**
  * Upcoming schedule — display only.
  *
- * Each day is resolved by GET /api/forecast/today on the backend
- * (override → holiday → blackout → recurring timetable, batch-resolved
- * labs). This component performs NO schedule resolution itself: it only
+ * Uses GET /api/forecast/upcoming (batched) instead of 7 individual
+ * /api/forecast/today calls.  The backend resolves each day from a
+ * single load_semester_context() call — one DB roundtrip for all 7 days.
+ * This component performs NO schedule resolution itself: it only
  * renders what the engine returns, including the override label
  * ("Saturday timetable applies"), holiday state, and blackout state.
- * Generating the next-7 date strings is plain calendar iteration, not
- * schedule logic.
  */
-function upcomingISOs(): string[] {
-  const out: string[] = [];
-  const d = new Date();
-  for (let i = 1; i <= UPCOMING_DAYS; i++) {
-    const t = new Date(d);
-    t.setDate(d.getDate() + i);
-    const m = String(t.getMonth() + 1).padStart(2, "0");
-    const day = String(t.getDate()).padStart(2, "0");
-    out.push(`${t.getFullYear()}-${m}-${day}`);
-  }
-  return out;
-}
-
 function capitalize(s: string): string {
   return s.length > 0 ? s[0].toUpperCase() + s.slice(1) : s;
 }
@@ -72,9 +58,9 @@ export function UpcomingSchedule() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all(upcomingISOs().map((iso) => fetchTodayForecast(iso)))
+    fetchUpcomingForecast(UPCOMING_DAYS)
       .then((res) => {
-        if (!cancelled) setDays(res);
+        if (!cancelled) setDays(res.days);
       })
       .catch(() => {
         if (!cancelled) setDays([]);

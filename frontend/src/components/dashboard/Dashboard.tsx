@@ -11,7 +11,6 @@ import { Header } from "./Header";
 import { TodayClasses } from "./TodayClasses";
 import { SemesterSection } from "./SemesterSection";
 import { UpcomingSchedule } from "./UpcomingSchedule";
-import { BottomNav } from "./BottomNav";
 import type {
   SubjectAttendance,
   SubjectForecast,
@@ -135,16 +134,9 @@ export function Dashboard() {
 
   if (state.phase === "loading") {
     return (
-      <div className="min-h-dvh bg-bg pb-16">
-        <div className="px-4 py-3 flex items-center justify-between border-b-2 border-border bg-surface">
-          <span className="font-display text-[13px] font-bold uppercase tracking-[0.18em]">
-            NoBunk
-          </span>
-        </div>
-        <div className="px-4 pt-16 text-center">
-          <div className="font-display text-[14px] font-bold text-ink-faint animate-pulse">
-            Loading...
-          </div>
+      <div className="px-4 pt-16 text-center">
+        <div className="font-display text-[14px] font-bold text-ink-faint animate-pulse">
+          Loading...
         </div>
       </div>
     );
@@ -152,27 +144,20 @@ export function Dashboard() {
 
   if (state.phase === "error") {
     return (
-      <div className="min-h-dvh bg-bg pb-16">
-        <div className="px-4 py-3 flex items-center justify-between border-b-2 border-border bg-surface">
-          <span className="font-display text-[13px] font-bold uppercase tracking-[0.18em]">
-            NoBunk
-          </span>
-        </div>
-        <div className="px-4 pt-12">
-          <div className="nb-card-static px-5 py-8 text-center">
-            <p className="font-display text-[15px] font-bold text-danger mb-2">
-              Something went wrong
-            </p>
-            <p className="font-body text-[13px] text-ink-muted mb-4">
-              {state.message}
-            </p>
-            <button
-              onClick={() => window.location.reload()}
-              className="nb-btn nb-btn-primary py-2.5 px-6 text-[12px]"
-            >
-              Retry
-            </button>
-          </div>
+      <div className="px-4 pt-12">
+        <div className="nb-card-static px-5 py-8 text-center">
+          <p className="font-display text-[15px] font-bold text-danger mb-2">
+            Something went wrong
+          </p>
+          <p className="font-body text-[13px] text-ink-muted mb-4">
+            {state.message}
+          </p>
+          <button
+            onClick={() => window.location.reload()}
+            className="nb-btn nb-btn-primary py-2.5 px-6 text-[12px]"
+          >
+            Retry
+          </button>
         </div>
       </div>
     );
@@ -183,14 +168,7 @@ export function Dashboard() {
   const showAsHoliday = todayForecast.is_holiday || todayForecast.is_blackout;
 
   return (
-    <div className="min-h-dvh bg-bg pb-16">
-      {/* Branding */}
-      <div className="px-4 py-3 flex items-center justify-between border-b-2 border-border bg-surface">
-        <span className="font-display text-[13px] font-bold uppercase tracking-[0.18em]">
-          NoBunk
-        </span>
-      </div>
-
+    <div>
       <Header
         userName={dashboard.userName}
         section={dashboard.section}
@@ -250,7 +228,6 @@ export function Dashboard() {
       />
       <SemesterSection subjects={semesterSubjects} target={semesterTarget} />
       <UpcomingSchedule />
-      <BottomNav />
     </div>
   );
 }

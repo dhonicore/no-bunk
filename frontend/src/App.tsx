@@ -8,6 +8,7 @@ import { Dashboard } from "./components/dashboard/Dashboard";
 import { ProtectedRoute } from "./components/auth/ProtectedRoute";
 import { GuestRoute } from "./components/auth/GuestRoute";
 import { OnboardingRoute } from "./components/auth/OnboardingRoute";
+import { AppLayout } from "./components/layout/AppLayout";
 
 function App() {
   return (
@@ -30,22 +31,11 @@ function App() {
             </OnboardingRoute>
           }
         />
-        <Route
-          path="/dashboard"
-          element={
-            <ProtectedRoute>
-              <Dashboard />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/timetable"
-          element={
-            <ProtectedRoute>
-              <Timetable />
-            </ProtectedRoute>
-          }
-        />
+        {/* Authenticated app shell — BottomNav + branding persist across tabs */}
+        <Route element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>
+          <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/timetable" element={<Timetable />} />
+        </Route>
         <Route path="/account-issue" element={<AccountIssue />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>

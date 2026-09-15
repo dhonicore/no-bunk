@@ -15,6 +15,7 @@ import type {
   TodayForecastResponse,
   WeekTimetableResponse,
   UpcomingResponse,
+  UpcomingForecastResponse,
 } from "../types";
 import { getAccessToken } from "./auth";
 
@@ -237,4 +238,10 @@ export async function setBaselines(
 
 export async function fetchUpcoming(semesterId: string): Promise<UpcomingResponse> {
   return apiFetch<UpcomingResponse>(`/api/upcoming/${semesterId}`);
+}
+
+// ── Batched upcoming forecast (single request, replaces 7× fetchTodayForecast) ──
+
+export async function fetchUpcomingForecast(days: number = 7): Promise<UpcomingForecastResponse> {
+  return apiFetch<UpcomingForecastResponse>(`/api/forecast/upcoming?days=${days}`);
 }

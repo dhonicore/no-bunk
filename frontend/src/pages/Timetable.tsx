@@ -1,7 +1,6 @@
 import { useState, useEffect } from "react";
 import { fetchWeekTimetable } from "../lib/api";
 import type { WeekTimetableResponse } from "../types";
-import { BottomNav } from "../components/dashboard/BottomNav";
 
 /**
  * Weekly timetable — display only.
@@ -25,13 +24,7 @@ export function Timetable() {
   }, []);
 
   return (
-    <div className="min-h-dvh bg-bg pb-16">
-      <div className="px-4 py-3 flex items-center justify-between border-b-2 border-border bg-surface">
-        <span className="font-display text-[13px] font-bold uppercase tracking-[0.18em]">
-          NoBunk
-        </span>
-      </div>
-
+    <div>
       <header className="px-4 pt-5 pb-2">
         <h1 className="font-display text-[26px] font-bold tracking-[-0.03em] leading-tight text-ink">
           Timetable
@@ -107,8 +100,6 @@ export function Timetable() {
           </div>
         )}
       </section>
-
-      <BottomNav />
     </div>
   );
 }

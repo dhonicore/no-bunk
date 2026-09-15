@@ -14,13 +14,57 @@ Responsibilities:
 Routes must use load_semester_context() instead of re-implementing
 fetch/normalize/count loops (the old attendance.py + onboarding.py
 loops are consolidated here).
+
+In-process TTL cache
+--------------------
+Semester config (entries, holidays, overrides, events, subjects) is
+immutable during a semester.  A lightweight process-level cache avoids
+re-querying Supabase for the same semester on every HTTP request.
+Cache is keyed by semester_id and expires after _CACHE_TTL seconds.
+A manual ``invalidate_semester_cache()`` is provided for write routes
+that mutate semester data (e.g. override/holiday CRUD).
 """
 
+import time as _time
 from dataclasses import dataclass, field
 from datetime import date as _date
 from datetime import timedelta as _timedelta
 
 from app.services import attendance as engine
+
+
+# ── In-process TTL cache for SemesterContext ─────────────────────
+_CACHE_TTL = 60  # seconds — safe default for a single Render instance
+
+_ctx_cache: dict[str, tuple[float, "SemesterContext"]] = {}
+
+
+def _cache_get(semester_id: str) -> "SemesterContext | None":
+    entry = _ctx_cache.get(semester_id)
+    if entry is None:
+        return None
+    ts, ctx = entry
+    if _time.monotonic() - ts >= _CACHE_TTL:
+        _ctx_cache.pop(semester_id, None)
+        return None
+    return ctx
+
+
+def _cache_set(semester_id: str, ctx: "SemesterContext") -> None:
+    _ctx_cache[semester_id] = (_time.monotonic(), ctx)
+
+
+def invalidate_semester_cache(semester_id: str | None = None) -> None:
+    """Drop cached context so the next request re-fetches from DB.
+
+    Called by write routes (overrides, holidays, events, timetable CRUD)
+    after they mutate semester-scoped data.  Pass semester_id to evict
+    a single entry; omit it to clear the entire cache.
+    """
+    if semester_id is None:
+        _ctx_cache.clear()
+    else:
+        _ctx_cache.pop(semester_id, None)
 
 
 def _to_date(value):
@@ -96,9 +140,19 @@ def load_semester_context(db, semester_id: str) -> SemesterContext:
     """
     Fetch + normalize everything the schedule engine needs.
 
+    Uses an in-process TTL cache for immutable semester config data
+    (entries, holidays, overrides, events, subjects).  The cache is
+    safe because these tables never change mid-request for an active
+    semester.  Call ``invalidate_semester_cache()`` from write routes
+    to keep it fresh after mutations.
+
     Raises ValueError when the semester does not exist.
     Missing optional tables/rows degrade to empty lists (never crash).
     """
+    cached = _cache_get(semester_id)
+    if cached is not None:
+        return cached
+
     sem_result = (
         db.table("semester_config")
         .select("start_date, end_date")
@@ -175,7 +229,7 @@ def load_semester_context(db, semester_id: str) -> SemesterContext:
     # absent (e.g. minimal test fixtures) so past counts still work.
     end_date = _to_date(sem.get("end_date")) or start_date
 
-    return SemesterContext(
+    ctx = SemesterContext(
         semester_id=semester_id,
         start_date=start_date,
         end_date=end_date,
@@ -187,6 +241,8 @@ def load_semester_context(db, semester_id: str) -> SemesterContext:
         subjects=subjects,
         subject_map={s["id"]: s["name"] for s in subjects},
     )
+    _cache_set(semester_id, ctx)
+    return ctx
 
 
 def load_attendance_totals(db, user_id: str, subject_ids: list) -> dict:
