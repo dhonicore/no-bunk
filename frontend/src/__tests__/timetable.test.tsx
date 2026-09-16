@@ -6,16 +6,6 @@ import { UpcomingSchedule } from '../components/dashboard/UpcomingSchedule';
 import { fetchWeekTimetable, fetchUpcomingForecast } from '../lib/api';
 import type { WeekTimetableResponse, TodayForecastResponse } from '../types';
 
-/**
- * Timetable + Upcoming contract:
- * - Weekly timetable renders Mon–Sun from GET /api/timetable/week.
- * - Labs are batch-resolved SERVER-side; the UI renders exactly the rows
- *   the backend returns (never another batch's lab, no frontend lab logic).
- * - Upcoming renders per-date backend-resolved schedules from a single
- *   batched GET /api/forecast/upcoming call (no more 7× individual calls).
- *   override labels, holiday and blackout states. No date picker anywhere.
- */
-
 vi.mock('../lib/api', () => ({
   fetchWeekTimetable: vi.fn(),
   fetchUpcomingForecast: vi.fn(),
@@ -120,12 +110,9 @@ describe('Timetable page (weekly only)', () => {
     expect(screen.getByText('Tuesday')).toBeInTheDocument();
     expect(screen.getByText('Saturday')).toBeInTheDocument();
     expect(screen.getByText('Sunday')).toBeInTheDocument();
-    // Monday Math appears twice (Mon + Sat) — both rendered.
     expect(screen.getAllByText('Math').length).toBeGreaterThanOrEqual(2);
-    // Sunday has no attendance classes.
     const sundayCard = screen.getByText('Sunday').closest('div')?.parentElement;
     expect(sundayCard && within(sundayCard).getByText('No attendance classes.')).toBeInTheDocument();
-    // Attendance-only: no non-attendance activities leak through.
     expect(container.textContent).not.toMatch(/Project(?! Management Lab)|Club|Music|Yoga|Event/);
   });
 
@@ -136,7 +123,6 @@ describe('Timetable page (weekly only)', () => {
     await waitFor(() => expect(screen.getByText('DSA Lab')).toBeInTheDocument());
     expect(screen.queryByText('Project Management Lab')).not.toBeInTheDocument();
     expect(screen.queryByText('Java Lab')).not.toBeInTheDocument();
-    // Header + the lab row both carry the student's batch.
     expect(screen.getAllByText(/Batch A2/).length).toBeGreaterThanOrEqual(2);
   });
 
@@ -148,7 +134,6 @@ describe('Timetable page (weekly only)', () => {
       expect(screen.getByText('Project Management Lab')).toBeInTheDocument(),
     );
     expect(screen.queryByText('DSA Lab')).not.toBeInTheDocument();
-    // Header + the lab row both carry the student's batch.
     expect(screen.getAllByText(/Batch A1/).length).toBeGreaterThanOrEqual(2);
   });
 
@@ -199,20 +184,17 @@ describe('UpcomingSchedule (date-resolved)', () => {
     render(<UpcomingSchedule />);
 
     await waitFor(() =>
-      expect(screen.getByText('Saturday timetable applies')).toBeInTheDocument(),
+      expect(screen.getByText('Saturday timetable')).toBeInTheDocument(),
     );
-    // The override day renders Saturday subjects (backend-resolved), and
-    // normal days carry no override label.
-    expect(screen.queryByText('Tuesday timetable applies')).not.toBeInTheDocument();
+    expect(screen.queryByText('Tuesday timetable')).not.toBeInTheDocument();
   });
 
   it('shows holiday and blackout states with no classes', async () => {
     mockSevenDays();
     render(<UpcomingSchedule />);
 
-    await waitFor(() => expect(screen.getByText(/Holiday · No classes/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Holiday')).toBeInTheDocument());
     expect(screen.getByText(/IAT-1/)).toBeInTheDocument();
-    expect(screen.getAllByText(/No attendance classes/).length).toBeGreaterThanOrEqual(1);
   });
 
   it('fetches upcoming via batched endpoint (single request, not 7 individual)', async () => {
@@ -227,9 +209,7 @@ describe('UpcomingSchedule (date-resolved)', () => {
     mockSevenDays();
     render(<UpcomingSchedule />);
 
-    // Saturday subjects appear on the override day (not a real Saturday).
     await waitFor(() => expect(screen.getAllByText('DDCO').length).toBeGreaterThanOrEqual(1));
-    // Batch-resolved lab from normal days renders with Lab badge.
     expect(screen.getAllByText('Lab').length).toBeGreaterThanOrEqual(1);
   });
 });

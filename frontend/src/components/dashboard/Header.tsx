@@ -10,21 +10,21 @@ export function Header({ userName, section, batch }: HeaderProps) {
   const today = new Date();
 
   return (
-    <header className="px-4 pt-5 pb-4">
+    <header className="px-5 pt-6 pb-5">
       <div className="flex items-baseline justify-between">
         <div>
-          <div className="font-display text-[11px] font-bold uppercase tracking-[0.18em] text-ink-faint">
+          <div className="text-[12px] text-ink-faint mb-0.5">
             {formatDay(today)}
           </div>
-          <h1 className="font-display text-[26px] font-bold tracking-[-0.03em] leading-tight text-ink mt-0.5">
+          <h1 className="text-[28px] font-bold tracking-[-0.02em] leading-tight text-ink">
             {userName}
           </h1>
         </div>
         <div className="text-right">
-          <div className="font-display text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted">
+          <div className="text-[13px] font-medium text-ink-muted">
             {section}{batch ? `-${batch}` : ""}
           </div>
-          <div className="font-body text-[12px] text-ink-faint mt-0.5">
+          <div className="text-[12px] text-ink-faint mt-0.5">
             {formatDate(today)}
           </div>
         </div>

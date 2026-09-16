@@ -9,23 +9,25 @@
   --font-body: "Inter", system-ui, sans-serif;
 
   --color-bg: #0E0E10;
-  --color-surface: #1A1A1F;
-  --color-ink: #EDEDEF;
+  --color-surface: #1C1C1E;
+  --color-surface-elevated: #2C2C2E;
+  --color-ink: #F5F5F7;
   --color-ink-muted: #8E8E93;
   --color-ink-faint: #636366;
-  --color-border: #EDEDEF;
-  --color-border-soft: #2C2C2E;
+  --color-border: rgba(255, 255, 255, 0.06);
+  --color-border-soft: rgba(255, 255, 255, 0.04);
 
   --color-safe: #30D158;
-  --color-safe-bg: rgba(48, 209, 88, 0.12);
+  --color-safe-dim: rgba(48, 209, 88, 0.15);
   --color-danger: #FF453A;
-  --color-danger-bg: rgba(255, 69, 58, 0.12);
+  --color-danger-dim: rgba(255, 69, 58, 0.12);
   --color-warn: #FFD60A;
-  --color-warn-bg: rgba(255, 214, 10, 0.12);
 
-  --shadow-brutal: 4px 4px 0px #EDEDEF;
-  --shadow-brutal-sm: 2px 2px 0px #EDEDEF;
-  --shadow-brutal-lg: 6px 6px 0px #EDEDEF;
+  --color-nav-bg: rgba(14, 14, 16, 0.85);
+
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
 }
 
 @layer base {
@@ -60,143 +62,110 @@
 @layer components {
   .nb-card {
     background: var(--color-surface);
-    border: 2px solid var(--color-border);
-    box-shadow: var(--shadow-brutal);
-    transition: box-shadow 0.12s ease, transform 0.12s ease;
+    border-radius: var(--radius-md);
+    transition: background 0.15s ease;
   }
 
   .nb-card:hover {
-    box-shadow: var(--shadow-brutal-sm);
-    transform: translate(2px, 2px);
-  }
-
-  .nb-card:active {
-    box-shadow: none;
-    transform: translate(4px, 4px);
+    background: rgba(255, 255, 255, 0.04);
   }
 
   .nb-card-static {
     background: var(--color-surface);
-    border: 2px solid var(--color-border);
-    box-shadow: var(--shadow-brutal);
+    border-radius: var(--radius-md);
   }
 
   .nb-card-safe {
     background: var(--color-surface);
-    border: 2px solid var(--color-safe);
-    box-shadow: 4px 4px 0px var(--color-safe);
-    transition: box-shadow 0.12s ease, transform 0.12s ease;
-  }
-
-  .nb-card-safe:hover {
-    box-shadow: 2px 2px 0px var(--color-safe);
-    transform: translate(2px, 2px);
-  }
-
-  .nb-card-safe:active {
-    box-shadow: none;
-    transform: translate(4px, 4px);
+    border-radius: var(--radius-md);
+    border: 1px solid rgba(48, 209, 88, 0.25);
   }
 
   .nb-card-danger {
     background: var(--color-surface);
-    border: 2px solid var(--color-danger);
-    box-shadow: 4px 4px 0px var(--color-danger);
-    transition: box-shadow 0.12s ease, transform 0.12s ease;
-  }
-
-  .nb-card-danger:hover {
-    box-shadow: 2px 2px 0px var(--color-danger);
-    transform: translate(2px, 2px);
-  }
-
-  .nb-card-danger:active {
-    box-shadow: none;
-    transform: translate(4px, 4px);
+    border-radius: var(--radius-md);
+    border: 1px solid rgba(255, 69, 58, 0.25);
   }
 
   .nb-badge {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    padding: 4px 10px;
+    padding: 3px 8px;
     font-family: var(--font-display);
     font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    border: 2px solid var(--color-border);
-    box-shadow: var(--shadow-brutal-sm);
+    font-weight: 600;
+    border-radius: 6px;
   }
 
   .nb-badge-safe {
-    background: var(--color-safe-bg);
+    background: var(--color-safe-dim);
     color: var(--color-safe);
-    border-color: var(--color-safe);
   }
 
   .nb-badge-danger {
-    background: var(--color-danger-bg);
+    background: var(--color-danger-dim);
     color: var(--color-danger);
-    border-color: var(--color-danger);
-  }
-
-  .nb-badge-warn {
-    background: var(--color-warn-bg);
-    color: var(--color-warn);
-    border-color: var(--color-warn);
   }
 
   .nb-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    padding: 10px 18px;
+    padding: 10px 16px;
     font-family: var(--font-display);
     font-size: 13px;
     font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    border: 2px solid var(--color-border);
-    box-shadow: var(--shadow-brutal-sm);
+    border-radius: var(--radius-sm);
+    border: none;
     background: var(--color-surface);
     color: var(--color-ink);
     cursor: pointer;
-    transition: box-shadow 0.12s ease, transform 0.12s ease;
-    text-decoration: none;
+    transition: background 0.15s ease;
   }
 
   .nb-btn:hover {
-    box-shadow: none;
-    transform: translate(2px, 2px);
+    background: var(--color-surface-elevated);
   }
 
   .nb-btn:active {
-    box-shadow: none;
-    transform: translate(2px, 2px);
+    background: rgba(255, 255, 255, 0.08);
   }
 
   .nb-btn-primary {
     background: var(--color-ink);
-    color: var(--color-surface);
+    color: var(--color-bg);
+  }
+
+  .nb-btn-primary:hover {
+    background: rgba(245, 245, 247, 0.85);
+  }
+
+  .nb-input {
+    width: 100%;
+    padding: 10px 12px;
+    font-family: var(--font-display);
+    background: var(--color-surface);
+    color: var(--color-ink);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+
+  .nb-input:focus {
+    border-color: rgba(255, 255, 255, 0.2);
   }
 }
 
 @layer utilities {
-  .text-display {
-    font-family: var(--font-display);
-    letter-spacing: -0.02em;
-  }
-
   .animate-in {
-    animation: slideUp 0.25s ease both;
+    animation: slideUp 0.3s ease both;
   }
 
   @keyframes slideUp {
     from {
       opacity: 0;
-      transform: translateY(6px);
+      transform: translateY(8px);
     }
     to {
       opacity: 1;
@@ -204,8 +173,8 @@
     }
   }
 
-  .animate-in-delay-1 { animation-delay: 0.04s; }
-  .animate-in-delay-2 { animation-delay: 0.08s; }
-  .animate-in-delay-3 { animation-delay: 0.12s; }
-  .animate-in-delay-4 { animation-delay: 0.16s; }
+  .animate-in-delay-1 { animation-delay: 0.05s; }
+  .animate-in-delay-2 { animation-delay: 0.10s; }
+  .animate-in-delay-3 { animation-delay: 0.15s; }
+  .animate-in-delay-4 { animation-delay: 0.20s; }
 }

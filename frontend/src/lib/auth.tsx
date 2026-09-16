@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   type ReactNode,
 } from "react";
 import { supabase } from "./supabase";
@@ -21,8 +22,6 @@ interface User {
 interface AuthContextValue {
   status: AuthStatus;
   user: User | null;
-  /** Set when the backend reports an account conflict (HTTP 409):
-      this login's email is registered to a different user record. */
   conflict: string | null;
   login: () => Promise<void>;
   logout: () => Promise<void>;
@@ -32,7 +31,6 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-/** Thrown by fetchProfile when the backend reports an account conflict (409). */
 export class ConflictError extends Error {
   constructor(message: string) {
     super(message);
@@ -40,7 +38,6 @@ export class ConflictError extends Error {
   }
 }
 
-/** Module-level access token for API calls. Updated on every auth change. */
 let currentAccessToken: string | null = null;
 
 export function getAccessToken(): string | null {
@@ -51,12 +48,6 @@ const API_BASE =
   import.meta.env.VITE_API_BASE ??
   (import.meta.env.PROD ? "https://nobunk-v2.onrender.com" : "");
 
-/**
- * Core profile fetch — accepts a pre-fetched token to avoid duplicate
- * getSession() calls.  The callers (mount effect, onAuthStateChange,
- * refreshProfile) all already have the session, so they pass the token
- * directly.
- */
 async function fetchProfileWithToken(
   userId: string,
   token: string,
@@ -96,23 +87,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [conflict, setConflict] = useState<string | null>(null);
+  const signingOut = useRef(false);
 
-  // Restore session on mount via onAuthStateChange only.
-  //
-  // Supabase JS fires two events during init:
-  //   1. SIGNED_IN  (from _recoverAndRefresh queue flush)
-  //   2. INITIAL_SESSION (from _emitInitialSession)
-  // Both carry the same session object.  We skip the first one to
-  // avoid a duplicate /api/users/me call — INITIAL_SESSION is the
-  // authoritative "session is ready" signal.
   useEffect(() => {
     let initialised = false;
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (event, session) => {
-      // During init, Supabase fires SIGNED_IN then INITIAL_SESSION with
-      // the same session.  Skip the redundant SIGNED_IN.
+      if (signingOut.current) return;
       if (!initialised && event !== "INITIAL_SESSION") return;
       if (event === "INITIAL_SESSION") initialised = true;
 
@@ -147,7 +130,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
 
     return () => subscription.unsubscribe();
-  }, []); // stable — no deps, runs once
+  }, []);
 
   const login = useCallback(async () => {
     setConflict(null);
@@ -158,7 +141,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    await supabase.auth.signOut();
+    signingOut.current = true;
+    await supabase.auth.signOut({ scope: "global" });
     currentAccessToken = null;
     setUser(null);
     setConflict(null);

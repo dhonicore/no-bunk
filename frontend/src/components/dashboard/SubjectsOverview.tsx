@@ -1,0 +1,66 @@
+import type { SubjectForecast } from "../../types";
+import { cn } from "../../lib/utils";
+
+interface SubjectsOverviewProps {
+  subjects: SubjectForecast[];
+  target: number;
+}
+
+export function SubjectsOverview({ subjects, target }: SubjectsOverviewProps) {
+  if (subjects.length === 0) return null;
+
+  return (
+    <section className="px-5 mb-6">
+      <h2 className="text-[13px] font-semibold text-ink-muted mb-3 px-0.5">
+        Subjects
+      </h2>
+      <div className="flex flex-col gap-2">
+        {subjects.map((s) => {
+          const noData = !s.has_data;
+          return (
+            <div key={s.subject_id} className="nb-card-static px-4 py-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <span className="text-[14px] font-semibold text-ink truncate block">
+                    {s.name}
+                  </span>
+                  <span className="text-[12px] text-ink-faint">
+                    {noData
+                      ? "No attendance recorded"
+                      : `${s.present}/${s.conducted} attended · ${s.remaining_classes} classes left`}
+                  </span>
+                </div>
+                <div className="text-right flex-shrink-0">
+                  {!noData && (
+                    <span className="text-[20px] font-bold text-ink">
+                      {s.current_percentage}
+                      <span className="text-[13px] text-ink-muted">%</span>
+                    </span>
+                  )}
+                </div>
+              </div>
+              {!noData && (
+                <div className="mt-2">
+                  <span
+                    className={cn(
+                      "text-[12px] font-medium",
+                      s.status === "danger" ? "text-danger" : "text-safe"
+                    )}
+                  >
+                    {s.status === "danger"
+                      ? s.attainable
+                        ? `Attend ${s.required_remaining_attendance} of next ${s.remaining_classes}`
+                        : "Target out of reach"
+                      : s.max_future_absences > 0
+                        ? `Can miss ${s.max_future_absences} more`
+                        : "No absences left"}
+                  </span>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}

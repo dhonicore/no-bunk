@@ -120,25 +120,24 @@ describe('TodayClassCard rendering', () => {
     );
   }
 
-  it('shows verdict with after-skip % and reason when not recorded', () => {
+  it('shows decision message (bunkReason) and present/absent buttons when not recorded', () => {
     const cls = makeClass(
       { attended: 18, total: 20, safeBunks: 1 },
       { can_bunk_today: true, after_skip_percentage: 85.7, reason: 'Skipping drops to 85.7% (target 85%)' },
     );
     renderCard(cls);
-    expect(screen.getByText(/Safe to bunk · skip → 85\.7%/)).toBeInTheDocument();
     expect(screen.getByText('Skipping drops to 85.7% (target 85%)')).toBeInTheDocument();
     expect(screen.getByText('Present')).toBeInTheDocument();
     expect(screen.getByText('Absent')).toBeInTheDocument();
   });
 
-  it('shows "Don\'t bunk" verdict when backend says unsafe', () => {
+  it('shows danger decision message when backend says unsafe', () => {
     const cls = makeClass(
       { attended: 18, total: 21, safeBunks: 0 },
       { can_bunk_today: false, after_skip_percentage: 81.8, reason: 'Skipping drops to 81.8% — below target 85%' },
     );
     renderCard(cls);
-    expect(screen.getByText(/Don't bunk · skip → 81\.8%/)).toBeInTheDocument();
+    expect(screen.getByText('Skipping drops to 81.8% — below target 85%')).toBeInTheDocument();
   });
 
   it('shows recorded badge when present', () => {
@@ -161,9 +160,12 @@ describe('TodayClassCard rendering', () => {
     expect(screen.queryByText('Present')).not.toBeInTheDocument();
   });
 
-  it('shows "No classes yet" when total is 0', () => {
-    const cls = makeClass({ attended: 0, total: 0, safeBunks: 0 });
+  it('shows default message when no reason provided', () => {
+    const cls = makeClass(
+      { attended: 0, total: 0, safeBunks: 0 },
+      { can_bunk_today: false, reason: '' },
+    );
     renderCard(cls);
-    expect(screen.getByText('No classes yet')).toBeInTheDocument();
+    expect(screen.getByText('You need to attend this class')).toBeInTheDocument();
   });
 });

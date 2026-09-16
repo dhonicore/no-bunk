@@ -4,31 +4,26 @@ import { cn } from "../../lib/utils";
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
   cn(
-    "flex items-center gap-2 px-3 py-1",
+    "flex flex-col items-center gap-0.5 px-4 py-1.5",
+    "transition-colors duration-150",
     isActive ? "text-ink" : "text-ink-faint"
   );
 
 export function BottomNav() {
   return (
-    <nav className="fixed bottom-0 left-0 right-0 bg-surface border-t-2 border-border z-50">
-      <div className="max-w-lg mx-auto flex items-center justify-center gap-6 px-4 py-3">
+    <nav className="fixed bottom-0 left-0 right-0 z-50 bg-nav-bg backdrop-blur-xl border-t border-border">
+      <div className="max-w-lg mx-auto flex items-center justify-around px-2 py-2">
         <NavLink to="/dashboard" className={linkClass}>
-          <Home size={18} strokeWidth={2.5} />
-          <span className="font-display text-[12px] font-bold uppercase tracking-[0.12em]">
-            Home
-          </span>
+          <Home size={20} strokeWidth={1.8} />
+          <span className="text-[10px] font-medium tracking-wide">Home</span>
         </NavLink>
         <NavLink to="/timetable" className={linkClass}>
-          <CalendarDays size={18} strokeWidth={2.5} />
-          <span className="font-display text-[12px] font-bold uppercase tracking-[0.12em]">
-            Timetable
-          </span>
+          <CalendarDays size={20} strokeWidth={1.8} />
+          <span className="text-[10px] font-medium tracking-wide">Timetable</span>
         </NavLink>
         <NavLink to="/profile" className={linkClass}>
-          <User size={18} strokeWidth={2.5} />
-          <span className="font-display text-[12px] font-bold uppercase tracking-[0.12em]">
-            Profile
-          </span>
+          <User size={20} strokeWidth={1.8} />
+          <span className="text-[10px] font-medium tracking-wide">Profile</span>
         </NavLink>
       </div>
     </nav>

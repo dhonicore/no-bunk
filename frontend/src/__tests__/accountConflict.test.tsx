@@ -83,7 +83,7 @@ describe('account conflict (HTTP 409)', () => {
     renderWithAuth('/account-issue');
 
     await waitFor(() => expect(screen.getByText('Merge required.')).toBeInTheDocument());
-    expect(screen.getByText('Your login needs attention')).toBeInTheDocument();
+    expect(screen.getByText('Account issue')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
   });
 
