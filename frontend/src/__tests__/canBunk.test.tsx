@@ -146,8 +146,8 @@ describe('TodayClassCard rendering', () => {
       { can_bunk_today: true, recorded_status: 'present' },
     );
     renderCard(cls);
-    expect(screen.getByText('Present')).toBeInTheDocument();
-    expect(screen.queryByText('Absent')).not.toBeInTheDocument();
+    expect(screen.getByText('Present today')).toBeInTheDocument();
+    expect(screen.queryByText('Absent today')).not.toBeInTheDocument();
   });
 
   it('shows recorded badge when absent', () => {
@@ -156,8 +156,8 @@ describe('TodayClassCard rendering', () => {
       { can_bunk_today: true, recorded_status: 'absent' },
     );
     renderCard(cls);
-    expect(screen.getByText('Absent')).toBeInTheDocument();
-    expect(screen.queryByText('Present')).not.toBeInTheDocument();
+    expect(screen.getByText('Absent today')).toBeInTheDocument();
+    expect(screen.queryByText('Present today')).not.toBeInTheDocument();
   });
 
   it('shows default message when no reason provided', () => {

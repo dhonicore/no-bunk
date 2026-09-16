@@ -3,16 +3,15 @@ import { cn } from "../../lib/utils";
 
 interface SubjectsOverviewProps {
   subjects: SubjectForecast[];
-  target?: number;
 }
 
-export function SubjectsOverview({ subjects, target: _target }: SubjectsOverviewProps) {
+export function SubjectsOverview({ subjects }: SubjectsOverviewProps) {
   if (subjects.length === 0) return null;
 
   return (
     <section className="px-5 mb-6">
       <h2 className="text-[13px] font-semibold text-ink-muted mb-3 px-0.5">
-        Subjects
+        All subjects
       </h2>
       <div className="flex flex-col gap-2">
         {subjects.map((s) => {

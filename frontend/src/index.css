@@ -60,16 +60,6 @@
 }
 
 @layer components {
-  .nb-card {
-    background: var(--color-surface);
-    border-radius: var(--radius-md);
-    transition: background 0.15s ease;
-  }
-
-  .nb-card:hover {
-    background: rgba(255, 255, 255, 0.04);
-  }
-
   .nb-card-static {
     background: var(--color-surface);
     border-radius: var(--radius-md);
@@ -97,14 +87,9 @@
     border-radius: 6px;
   }
 
-  .nb-badge-safe {
-    background: var(--color-safe-dim);
-    color: var(--color-safe);
-  }
-
-  .nb-badge-danger {
-    background: var(--color-danger-dim);
-    color: var(--color-danger);
+  .nb-badge-warn {
+    background: rgba(255, 214, 10, 0.15);
+    color: var(--color-warn);
   }
 
   .nb-btn {

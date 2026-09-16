@@ -53,16 +53,6 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
                 {time} — {endTime}
               </div>
             </div>
-            {isRecorded && (
-              <div
-                className={cn(
-                  "nb-badge flex-shrink-0 mt-0.5",
-                  recordedStatus === "present" ? "nb-badge-safe" : "nb-badge-danger"
-                )}
-              >
-                {recordedStatus === "present" ? "Present" : "Absent"}
-              </div>
-            )}
           </div>
 
           {/* Decision message — the focal point */}

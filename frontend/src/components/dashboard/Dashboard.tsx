@@ -213,7 +213,7 @@ export function Dashboard() {
         <div className="nb-card-static px-5 py-5">
           <div className="mb-4">
             <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider mb-1">
-              Attendance
+              Overall attendance
             </div>
             <div className="flex items-baseline gap-1">
               <span className="text-[48px] font-bold tracking-[-0.03em] leading-none text-ink">
@@ -252,7 +252,7 @@ export function Dashboard() {
               {dashboard.totalPresent}/{dashboard.totalConducted} attended
             </span>
             <span className="text-ink-faint">
-              {semesterSubjects.reduce((a, s) => a + s.remaining_classes, 0)} classes left
+              {semesterSubjects.reduce((a, s) => a + s.remaining_classes, 0)} classes remaining this semester
             </span>
           </div>
         </div>
@@ -293,8 +293,8 @@ export function Dashboard() {
         )}
       </section>
 
-      {/* Subjects */}
-      <SubjectsOverview subjects={semesterSubjects} target={currentTarget} />
+      {/* All subjects */}
+      <SubjectsOverview subjects={semesterSubjects} />
 
       {/* Upcoming */}
       <UpcomingSchedule />
