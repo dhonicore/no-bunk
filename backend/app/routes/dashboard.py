@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
@@ -8,6 +10,7 @@ from app.services.attendance import (
     overall_attendance,
     resolve_target,
 )
+from app.services.semester import load_semester_context
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -34,35 +37,53 @@ def get_dashboard(
             "subjects": [],
         }
 
-    # ── Fetch active phase ───────────────────────────────────
-    phase_target = None
-    try:
-        phase_result = (
-            db.table("phases")
-            .select("target_pct")
-            .eq("semester_id", semester_id)
-            .eq("is_active", True)
-            .execute()
-        )
-        if phase_result.data:
-            phase_target = phase_result.data[0].get("target_pct")
-    except Exception:
-        pass  # phases table may not exist yet; fall back to user target
+    # ── Fetch shared semester data + user-specific data ─────
+    # Reuse the semester context cache for subjects (shared, immutable).
+    # Fetch phases + user-specific data in parallel.
+    def _fetch_phase_target():
+        try:
+            phase_result = (
+                db.table("phases")
+                .select("target_pct")
+                .eq("semester_id", semester_id)
+                .eq("is_active", True)
+                .execute()
+            )
+            if phase_result.data:
+                return phase_result.data[0].get("target_pct")
+        except Exception:
+            pass
+        return None
 
-    target = resolve_target(phase_target, user_target)
+    def _fetch_baselines():
+        try:
+            return (
+                db.table("attendance_baselines")
+                .select("subject_id, conducted, present")
+                .eq("user_id", user_id)
+                .execute()
+            ).data
+        except Exception:
+            return []
 
-    # ── Fetch subjects ───────────────────────────────────────
+    def _fetch_records():
+        try:
+            return (
+                db.table("attendance_records")
+                .select("subject_id, status")
+                .eq("user_id", user_id)
+                .execute()
+            ).data
+        except Exception:
+            return []
+
+    # Semester context provides subjects (cached, shared across requests).
     try:
-        subjects_result = (
-            db.table("subjects")
-            .select("*")
-            .eq("semester_id", semester_id)
-            .order("name")
-            .execute()
-        )
-        subjects = subjects_result.data
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch subjects: {e}")
+        ctx = load_semester_context(db, semester_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Semester not found")
+
+    subjects = ctx.subjects
 
     if not subjects:
         return {
@@ -75,40 +96,31 @@ def get_dashboard(
             "subjects": [],
         }
 
-    # ── Fetch baselines ──────────────────────────────────────
-    baseline_map: dict = {}
-    try:
-        baselines_result = (
-            db.table("attendance_baselines")
-            .select("subject_id, conducted, present")
-            .eq("user_id", user_id)
-            .execute()
-        )
-        baseline_map = {b["subject_id"]: b for b in baselines_result.data}
-    except Exception:
-        pass  # no baselines yet; all subjects start at 0
+    # Phase + baselines + records in parallel (3 independent queries).
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        phase_future = pool.submit(_fetch_phase_target)
+        baselines_future = pool.submit(_fetch_baselines)
+        records_future = pool.submit(_fetch_records)
+        phase_target = phase_future.result()
+        baselines_result = baselines_future.result()
+        records_result = records_future.result()
 
-    # ── Fetch future records ─────────────────────────────────
+    target = resolve_target(phase_target, user_target)
+
+    # ── Build maps from user-specific data ──────────────────
+    baseline_map: dict = {b["subject_id"]: b for b in baselines_result}
+
     future_map: dict[str, dict] = {}
-    try:
-        records_result = (
-            db.table("attendance_records")
-            .select("subject_id, status")
-            .eq("user_id", user_id)
-            .execute()
-        )
-        for rec in records_result.data:
-            sid = rec["subject_id"]
-            st = rec["status"]
-            if sid not in future_map:
-                future_map[sid] = {"conducted": 0, "present": 0}
-            if st == "cancelled":
-                continue
-            future_map[sid]["conducted"] += 1
-            if st == "present":
-                future_map[sid]["present"] += 1
-    except Exception:
-        pass  # no records yet; all future counts stay 0
+    for rec in records_result:
+        sid = rec["subject_id"]
+        st = rec["status"]
+        if sid not in future_map:
+            future_map[sid] = {"conducted": 0, "present": 0}
+        if st == "cancelled":
+            continue
+        future_map[sid]["conducted"] += 1
+        if st == "present":
+            future_map[sid]["present"] += 1
 
     # ── Calculate per-subject stats ──────────────────────────
     subject_stats = []

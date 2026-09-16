@@ -25,6 +25,7 @@ from app.services import attendance as engine
 from app.services.semester import (
     blackout_title_for,
     load_attendance_totals,
+    load_attendance_totals_and_today_status,
     load_semester_context,
 )
 
@@ -189,21 +190,12 @@ def get_today_forecast(
         blackout_dates=ctx.blackout_dates,
     )
 
-    totals = load_attendance_totals(db, user_id, [c.get("subject_id", "") for c in classes])
-
-    try:
-        rec_rows = (
-            db.table("attendance_records")
-            .select("subject_id, status")
-            .eq("user_id", user_id)
-            .eq("date", resolved.isoformat())
-            .execute()
-            .data
-            or []
-        )
-    except Exception:
-        rec_rows = []
-    recorded = {r.get("subject_id"): r.get("status") for r in rec_rows}
+    # Combined fetch: baselines + records in parallel, with today's
+    # recorded status derived from the same records result.
+    subject_ids = [c.get("subject_id", "") for c in classes]
+    totals, recorded = load_attendance_totals_and_today_status(
+        db, user_id, subject_ids, resolved.isoformat(),
+    )
 
     out_classes = []
     for cls in classes:

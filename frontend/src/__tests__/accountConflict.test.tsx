@@ -19,10 +19,11 @@ const SESSION = {
 vi.mock('../lib/supabase', () => ({
   supabase: {
     auth: {
-      getSession: vi.fn(async () => ({ data: { session: SESSION } })),
-      onAuthStateChange: vi.fn(() => ({
-        data: { subscription: { unsubscribe: vi.fn() } },
-      })),
+      onAuthStateChange: vi.fn((cb: (...args: unknown[]) => void) => {
+        // Fire INITIAL_SESSION asynchronously (mirrors real Supabase behaviour)
+        Promise.resolve().then(() => cb('INITIAL_SESSION', SESSION));
+        return { data: { subscription: { unsubscribe: vi.fn() } } };
+      }),
       signOut: vi.fn(async () => ({})),
     },
   },

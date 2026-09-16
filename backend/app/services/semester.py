@@ -25,7 +25,9 @@ A manual ``invalidate_semester_cache()`` is provided for write routes
 that mutate semester data (e.g. override/holiday CRUD).
 """
 
+import threading as _threading
 import time as _time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date as _date
 from datetime import timedelta as _timedelta
@@ -37,6 +39,10 @@ from app.services import attendance as engine
 _CACHE_TTL = 60  # seconds — safe default for a single Render instance
 
 _ctx_cache: dict[str, tuple[float, "SemesterContext"]] = {}
+# Per-semester lock: prevents the thundering herd where N parallel
+# requests all miss the cache and each fires 6 queries.
+_ctx_loading: dict[str, _threading.Event] = {}
+_ctx_lock = _threading.Lock()
 
 
 def _cache_get(semester_id: str) -> "SemesterContext | None":
@@ -63,8 +69,10 @@ def invalidate_semester_cache(semester_id: str | None = None) -> None:
     """
     if semester_id is None:
         _ctx_cache.clear()
+        _ctx_loading.clear()
     else:
         _ctx_cache.pop(semester_id, None)
+        _ctx_loading.pop(semester_id, None)
 
 
 def _to_date(value):
@@ -148,11 +156,59 @@ def load_semester_context(db, semester_id: str) -> SemesterContext:
 
     Raises ValueError when the semester does not exist.
     Missing optional tables/rows degrade to empty lists (never crash).
+
+    Concurrent requests for the same semester while the cache is cold
+    are serialized: one thread performs the DB load while others wait
+    for the result (thundering-herd protection).
     """
     cached = _cache_get(semester_id)
     if cached is not None:
         return cached
 
+    # ── Thundering-herd guard ───────────────────────────────
+    # If another thread is already loading this semester, wait for
+    # it instead of firing duplicate queries.
+    i_am_loader = False
+    loading_event: _threading.Event | None = None
+    with _ctx_lock:
+        # Double-check after acquiring the lock.
+        cached = _cache_get(semester_id)
+        if cached is not None:
+            return cached
+        # Check if another thread is already loading.
+        existing = _ctx_loading.get(semester_id)
+        if existing is not None:
+            loading_event = existing
+        else:
+            loading_event = _threading.Event()
+            _ctx_loading[semester_id] = loading_event
+            i_am_loader = True
+
+    if not i_am_loader:
+        # Another thread is loading — wait for it.
+        loading_event.wait()
+        # The loader stores the result in the cache; return it.
+        cached = _cache_get(semester_id)
+        if cached is not None:
+            return cached
+        # If the loader raised, fall through and load ourselves.
+
+    # ── We are the loader — fetch from DB ───────────────────
+    try:
+        return _load_semester_context_from_db(db, semester_id)
+    finally:
+        # Signal waiters and remove the loading sentinel.
+        loading_event.set()
+        with _ctx_lock:
+            _ctx_loading.pop(semester_id, None)
+
+
+def _load_semester_context_from_db(db, semester_id: str) -> SemesterContext:
+    """Parallel DB load for semester context (6 independent reads).
+
+    The first query (semester_config) validates the semester exists.
+    The remaining 5 queries are fully independent and run concurrently.
+    """
     sem_result = (
         db.table("semester_config")
         .select("start_date, end_date")
@@ -163,64 +219,90 @@ def load_semester_context(db, semester_id: str) -> SemesterContext:
         raise ValueError("Semester not found")
     sem = sem_result.data[0]
 
-    try:
-        entries = (
-            db.table("timetable_entries").select("*").eq("semester_id", semester_id).execute().data
-            or []
-        )
-    except Exception:
-        entries = []
+    # ── 5 independent reads in parallel ─────────────────────
+    def _fetch_entries():
+        try:
+            return (
+                db.table("timetable_entries").select("*").eq("semester_id", semester_id).execute().data
+                or []
+            )
+        except Exception:
+            return []
 
-    try:
-        holidays_raw = (
-            db.table("holidays").select("date").eq("semester_id", semester_id).execute().data or []
-        )
-        holidays = [
-            {"date": _to_date(h.get("date"))}
-            for h in holidays_raw
-            if h.get("date") is not None
-        ]
-    except Exception:
-        holidays = []
+    def _fetch_holidays():
+        try:
+            raw = (
+                db.table("holidays").select("date").eq("semester_id", semester_id).execute().data
+                or []
+            )
+            return [
+                {"date": _to_date(h.get("date"))}
+                for h in raw
+                if h.get("date") is not None
+            ]
+        except Exception:
+            return []
 
-    try:
-        overrides = (
-            db.table("timetable_overrides")
-            .select("override_date, override_type, target_day_of_week")
-            .eq("semester_id", semester_id)
-            .execute()
-            .data
-            or []
-        )
-        for o in overrides:
-            if isinstance(o.get("override_date"), str):
-                o["override_date"] = _to_date(o["override_date"])
-    except Exception:
-        overrides = []
+    def _fetch_overrides():
+        try:
+            data = (
+                db.table("timetable_overrides")
+                .select("override_date, override_type, target_day_of_week")
+                .eq("semester_id", semester_id)
+                .execute()
+                .data
+                or []
+            )
+            for o in data:
+                if isinstance(o.get("override_date"), str):
+                    o["override_date"] = _to_date(o["override_date"])
+            return data
+        except Exception:
+            return []
 
-    try:
-        events = (
-            db.table("events")
-            .select("title, date, category, notes")
-            .eq("semester_id", semester_id)
-            .execute()
-            .data
-            or []
-        )
-    except Exception:
-        events = []
+    def _fetch_events():
+        try:
+            return (
+                db.table("events")
+                .select("title, date, category, notes")
+                .eq("semester_id", semester_id)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            return []
 
-    try:
-        subjects = (
-            db.table("subjects")
-            .select("id, name, is_lab")
-            .eq("semester_id", semester_id)
-            .execute()
-            .data
-            or []
-        )
-    except Exception:
-        subjects = []
+    def _fetch_subjects():
+        try:
+            return (
+                db.table("subjects")
+                .select("id, name, is_lab")
+                .eq("semester_id", semester_id)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            return []
+
+    results = {}
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futures = {
+            pool.submit(_fetch_entries): "entries",
+            pool.submit(_fetch_holidays): "holidays",
+            pool.submit(_fetch_overrides): "overrides",
+            pool.submit(_fetch_events): "events",
+            pool.submit(_fetch_subjects): "subjects",
+        }
+        for future in as_completed(futures):
+            results[futures[future]] = future.result()
+
+    entries = results["entries"]
+    holidays = results["holidays"]
+    overrides = results["overrides"]
+    events = results["events"]
+    subjects = results["subjects"]
 
     blackout_dates = engine.expand_event_blackouts(events)
 
@@ -251,48 +333,132 @@ def load_attendance_totals(db, user_id: str, subject_ids: list) -> dict:
 
     Cancelled records are excluded. Returns {subject_id: {"present": int,
     "conducted": int}}. Same composition rule as the dashboard.
+
+    The two DB reads (baselines + records) run in parallel.
     """
     totals = {sid: {"present": 0, "conducted": 0} for sid in subject_ids}
 
-    try:
-        baselines = (
-            db.table("attendance_baselines")
-            .select("subject_id, conducted, present")
-            .eq("user_id", user_id)
-            .execute()
-            .data
-            or []
-        )
-        for b in baselines:
-            sid = b.get("subject_id")
-            if sid in totals:
-                totals[sid]["conducted"] += int(b.get("conducted", 0) or 0)
-                totals[sid]["present"] += int(b.get("present", 0) or 0)
-    except Exception:
-        pass
+    def _fetch_baselines():
+        try:
+            return (
+                db.table("attendance_baselines")
+                .select("subject_id, conducted, present")
+                .eq("user_id", user_id)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            return []
 
-    try:
-        records = (
-            db.table("attendance_records")
-            .select("subject_id, status")
-            .eq("user_id", user_id)
-            .execute()
-            .data
-            or []
-        )
-        for r in records:
-            sid = r.get("subject_id")
-            if sid not in totals:
-                continue
-            if r.get("status") == "cancelled":
-                continue
-            totals[sid]["conducted"] += 1
-            if r.get("status") == "present":
-                totals[sid]["present"] += 1
-    except Exception:
-        pass
+    def _fetch_records():
+        try:
+            return (
+                db.table("attendance_records")
+                .select("subject_id, status")
+                .eq("user_id", user_id)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        baselines_future = pool.submit(_fetch_baselines)
+        records_future = pool.submit(_fetch_records)
+        baselines = baselines_future.result()
+        records = records_future.result()
+
+    for b in baselines:
+        sid = b.get("subject_id")
+        if sid in totals:
+            totals[sid]["conducted"] += int(b.get("conducted", 0) or 0)
+            totals[sid]["present"] += int(b.get("present", 0) or 0)
+
+    for r in records:
+        sid = r.get("subject_id")
+        if sid not in totals:
+            continue
+        if r.get("status") == "cancelled":
+            continue
+        totals[sid]["conducted"] += 1
+        if r.get("status") == "present":
+            totals[sid]["present"] += 1
 
     return totals
+
+
+def load_attendance_totals_and_today_status(
+    db, user_id: str, subject_ids: list, today: str
+) -> tuple[dict, dict[str, str]]:
+    """
+    Combined fetch: per-subject totals + today's recorded status.
+
+    Replaces the pattern of calling load_attendance_totals() and then
+    separately querying attendance_records for a specific date — the two
+    independent DB reads (baselines + records) run in parallel, and the
+    full records result is reused to derive today's per-subject status.
+
+    Returns (totals, recorded) where:
+      - totals: {subject_id: {"present": int, "conducted": int}}
+      - recorded: {subject_id: status_string} for records on `today`
+    """
+    totals = {sid: {"present": 0, "conducted": 0} for sid in subject_ids}
+
+    def _fetch_baselines():
+        try:
+            return (
+                db.table("attendance_baselines")
+                .select("subject_id, conducted, present")
+                .eq("user_id", user_id)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            return []
+
+    def _fetch_records():
+        try:
+            return (
+                db.table("attendance_records")
+                .select("subject_id, status, date")
+                .eq("user_id", user_id)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        baselines_future = pool.submit(_fetch_baselines)
+        records_future = pool.submit(_fetch_records)
+        baselines = baselines_future.result()
+        records = records_future.result()
+
+    recorded: dict[str, str] = {}
+    for b in baselines:
+        sid = b.get("subject_id")
+        if sid in totals:
+            totals[sid]["conducted"] += int(b.get("conducted", 0) or 0)
+            totals[sid]["present"] += int(b.get("present", 0) or 0)
+
+    for r in records:
+        sid = r.get("subject_id")
+        if sid not in totals:
+            continue
+        if r.get("status") == "cancelled":
+            continue
+        totals[sid]["conducted"] += 1
+        if r.get("status") == "present":
+            totals[sid]["present"] += 1
+        # Derive today's recorded status from the same records fetch.
+        if r.get("date") == today and sid not in recorded:
+            recorded[sid] = r.get("status", "")
+
+    return totals, recorded
 
 
 def blackout_title_for(ctx: SemesterContext, target: _date) -> str | None:

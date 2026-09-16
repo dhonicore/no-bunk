@@ -97,55 +97,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [conflict, setConflict] = useState<string | null>(null);
 
-  // Restore session on mount — single getSession() call, token passed
-  // directly to fetchProfileWithToken (no second getSession).
+  // Restore session on mount via onAuthStateChange only.
+  //
+  // Supabase JS fires two events during init:
+  //   1. SIGNED_IN  (from _recoverAndRefresh queue flush)
+  //   2. INITIAL_SESSION (from _emitInitialSession)
+  // Both carry the same session object.  We skip the first one to
+  // avoid a duplicate /api/users/me call — INITIAL_SESSION is the
+  // authoritative "session is ready" signal.
   useEffect(() => {
-    let cancelled = false;
+    let initialised = false;
 
-    (async () => {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-
-      if (cancelled) return;
-
-      if (session?.user) {
-        currentAccessToken = session.access_token;
-        try {
-          const profile = await fetchProfileWithToken(
-            session.user.id,
-            session.access_token,
-          );
-          if (!cancelled) {
-            setConflict(null);
-            setUser(profile);
-            setStatus("authenticated");
-          }
-        } catch (err) {
-          if (!cancelled) {
-            setConflict(
-              err instanceof ConflictError ? err.message : null,
-            );
-            setUser({
-              id: session.user.id,
-              name: "",
-              email: session.user.email ?? "",
-              onboarded: false,
-            });
-            setStatus("authenticated");
-          }
-        }
-      } else {
-        currentAccessToken = null;
-        setConflict(null);
-        setStatus("unauthenticated");
-      }
-    })();
-
-    // Listen for auth state changes (token refresh, sign out, etc.)
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    } = supabase.auth.onAuthStateChange(async (event, session) => {
+      // During init, Supabase fires SIGNED_IN then INITIAL_SESSION with
+      // the same session.  Skip the redundant SIGNED_IN.
+      if (!initialised && event !== "INITIAL_SESSION") return;
+      if (event === "INITIAL_SESSION") initialised = true;
+
       currentAccessToken = session?.access_token ?? null;
 
       if (session?.user) {
@@ -176,10 +146,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     });
 
-    return () => {
-      cancelled = true;
-      subscription.unsubscribe();
-    };
+    return () => subscription.unsubscribe();
   }, []); // stable — no deps, runs once
 
   const login = useCallback(async () => {
