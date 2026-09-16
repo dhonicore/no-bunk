@@ -4,7 +4,6 @@ import {
   fetchDashboard,
   fetchTodayForecast,
   fetchSemesterForecast,
-  fetchUserProfile,
   recordAttendance,
   patchUser,
   type DashboardData,
@@ -83,14 +82,13 @@ export function Dashboard() {
 
   const loadData = useCallback(async () => {
     try {
-      const [dash, today, semester, profile] = await Promise.all([
+      const [dash, today, semester] = await Promise.all([
         fetchDashboard(),
         fetchTodayForecast(),
         fetchSemesterForecast(),
-        fetchUserProfile().catch(() => null),
       ]);
 
-      const userTarget = profile?.attendance_target ?? dash.target;
+      const userTarget = dash.target;
 
       dash.userName = user?.name ?? "";
       dash.section = today.section;

@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import { fetchUpcomingForecast } from "../../lib/api";
-import { cn } from "../../lib/utils";
 import type { TodayForecastResponse } from "../../types";
 
 const UPCOMING_DAYS = 7;

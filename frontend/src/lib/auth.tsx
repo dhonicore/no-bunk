@@ -88,6 +88,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [conflict, setConflict] = useState<string | null>(null);
   const signingOut = useRef(false);
+  const profileFetched = useRef(false);
 
   useEffect(() => {
     let initialised = false;
@@ -96,8 +97,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (signingOut.current) return;
+
+      // During init: only accept INITIAL_SESSION.
       if (!initialised && event !== "INITIAL_SESSION") return;
       if (event === "INITIAL_SESSION") initialised = true;
+
+      // After the first successful profile fetch, skip any trailing
+      // SIGNED_IN from the init recovery (Supabase JS fires both
+      // INITIAL_SESSION and SIGNED_IN during bootstrap — we only need
+      // one /api/users/me call).  Reset on logout so explicit
+      // re-authentication still works.
+      if (event === "SIGNED_IN" && profileFetched.current) return;
 
       currentAccessToken = session?.access_token ?? null;
 
@@ -107,6 +117,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             session.user.id,
             session.access_token,
           );
+          profileFetched.current = true;
           setConflict(null);
           setUser(profile);
           setStatus("authenticated");
@@ -142,6 +153,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     signingOut.current = true;
+    profileFetched.current = false;
     await supabase.auth.signOut({ scope: "global" });
     currentAccessToken = null;
     setUser(null);

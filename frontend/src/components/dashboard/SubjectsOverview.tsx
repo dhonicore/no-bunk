@@ -3,10 +3,10 @@ import { cn } from "../../lib/utils";
 
 interface SubjectsOverviewProps {
   subjects: SubjectForecast[];
-  target: number;
+  target?: number;
 }
 
-export function SubjectsOverview({ subjects, target }: SubjectsOverviewProps) {
+export function SubjectsOverview({ subjects, target: _target }: SubjectsOverviewProps) {
   if (subjects.length === 0) return null;
 
   return (
