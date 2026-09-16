@@ -4,6 +4,7 @@ import { Login } from "./pages/Login";
 import { Onboarding } from "./pages/Onboarding";
 import { AccountIssue } from "./pages/AccountIssue";
 import { Timetable } from "./pages/Timetable";
+import { Profile } from "./pages/Profile";
 import { Dashboard } from "./components/dashboard/Dashboard";
 import { ProtectedRoute } from "./components/auth/ProtectedRoute";
 import { GuestRoute } from "./components/auth/GuestRoute";
@@ -35,6 +36,7 @@ function App() {
         <Route element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/timetable" element={<Timetable />} />
+          <Route path="/profile" element={<Profile />} />
         </Route>
         <Route path="/account-issue" element={<AccountIssue />} />
         <Route path="*" element={<Navigate to="/login" replace />} />

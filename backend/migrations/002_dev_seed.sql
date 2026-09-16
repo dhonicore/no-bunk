@@ -104,13 +104,17 @@ ON CONFLICT DO NOTHING;
 -- the attendance-bearing sessions the schedule engine generates for
 -- 2026-09-08 → 2026-09-14 per subject (22 total; Mon 14th is a holiday,
 -- so Mon-only subjects sit at 0/0). Present <= conducted throughout.
+-- Self-contained: the usr/sub/sem names above are CTEs scoped to their
+-- own statement and are NOT visible here, so this block resolves the
+-- dev user and subjects from the real tables by literal ID instead.
+-- Safe to paste and run standalone in the SQL editor.
 INSERT INTO attendance_baselines (user_id, subject_id, conducted, present)
 SELECT
-    usr.id,
-    sub.id,
+    'b0000000-0000-0000-0000-000000000001'::uuid,
+    s.id,
     b.conducted,
     b.present
-FROM usr, sub
+FROM subjects s
 JOIN (
     VALUES
         ('DSA',                    4, 3),
@@ -124,7 +128,8 @@ JOIN (
         ('TYL L3',                 1, 0),
         ('TYL – Technical Training', 2, 2),
         ('TYL – Soft Skills',      0, 0)
-) AS b(name, conducted, present) ON sub.name = b.name
+) AS b(name, conducted, present) ON s.name = b.name
+WHERE s.semester_id = 'a0000000-0000-0000-0000-000000000001'::uuid
 ON CONFLICT (user_id, subject_id)
 DO UPDATE SET
     conducted = EXCLUDED.conducted,

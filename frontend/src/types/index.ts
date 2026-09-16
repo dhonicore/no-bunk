@@ -51,6 +51,12 @@ export interface DashboardResponse {
   danger_count: number;
   total_subjects: number;
   target: number;
+  phase: {
+    name: string;
+    start_date: string;
+    end_date: string;
+    target_pct: number;
+  };
   subjects: Array<{
     subject_id: string;
     name: string;
@@ -110,6 +116,12 @@ export interface SubjectForecast {
 
 export interface SemesterForecastResponse {
   target: number;
+  phase: {
+    name: string;
+    start_date: string;
+    end_date: string;
+    target_pct: number;
+  };
   semester: { id: string; start_date: string; end_date: string };
   as_of: string;
   subjects: SubjectForecast[];

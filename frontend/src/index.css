@@ -12,24 +12,24 @@
   --font-display: "Space Grotesk", system-ui, sans-serif;
   --font-body: "Inter", system-ui, sans-serif;
 
-  --color-bg: #FAFAF8;
-  --color-surface: #FFFFFF;
-  --color-ink: #111111;
-  --color-ink-muted: #6B6B6B;
-  --color-ink-faint: #B0B0B0;
-  --color-border: #111111;
-  --color-border-soft: #E0E0E0;
+  --color-bg: #0E0E10;
+  --color-surface: #1A1A1F;
+  --color-ink: #EDEDEF;
+  --color-ink-muted: #8E8E93;
+  --color-ink-faint: #636366;
+  --color-border: #EDEDEF;
+  --color-border-soft: #2C2C2E;
 
-  --color-safe: #0A8754;
-  --color-safe-bg: #EAF7EF;
-  --color-danger: #D32F2F;
-  --color-danger-bg: #FDECEA;
-  --color-warn: #C27A1A;
-  --color-warn-bg: #FDF4E8;
+  --color-safe: #30D158;
+  --color-safe-bg: rgba(48, 209, 88, 0.12);
+  --color-danger: #FF453A;
+  --color-danger-bg: rgba(255, 69, 58, 0.12);
+  --color-warn: #FFD60A;
+  --color-warn-bg: rgba(255, 214, 10, 0.12);
 
-  --shadow-brutal: 4px 4px 0px #111111;
-  --shadow-brutal-sm: 2px 2px 0px #111111;
-  --shadow-brutal-lg: 6px 6px 0px #111111;
+  --shadow-brutal: 4px 4px 0px #EDEDEF;
+  --shadow-brutal-sm: 2px 2px 0px #EDEDEF;
+  --shadow-brutal-lg: 6px 6px 0px #EDEDEF;
 }
 
 @layer base {

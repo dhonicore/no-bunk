@@ -32,21 +32,27 @@ from app.services.semester import (
 router = APIRouter(prefix="/api/forecast", tags=["forecast"])
 
 
-def _resolve_target(db, semester_id: str, user_target: int) -> float:
-    """Active phase target wins; else the user's target. Same as dashboard."""
-    phase_target = None
+def _fetch_active_phase(db, semester_id: str) -> dict | None:
+    """Return the active phase row, or None."""
     try:
-        phase_result = (
+        result = (
             db.table("phases")
-            .select("target_pct")
+            .select("name, start_date, end_date, target_pct")
             .eq("semester_id", semester_id)
             .eq("is_active", True)
             .execute()
         )
-        if phase_result.data:
-            phase_target = phase_result.data[0].get("target_pct")
+        if result.data:
+            return result.data[0]
     except Exception:
         pass
+    return None
+
+
+def _resolve_target(db, semester_id: str, user_target: int) -> float:
+    """Active phase target wins; else the user's target. Same as dashboard."""
+    phase = _fetch_active_phase(db, semester_id)
+    phase_target = phase.get("target_pct") if phase else None
     return engine.resolve_target(phase_target, user_target)
 
 
@@ -65,7 +71,10 @@ def get_semester_forecast(
     if not semester_id:
         raise HTTPException(status_code=400, detail="User is not enrolled in a semester")
 
-    target = _resolve_target(db, semester_id, user_target)
+    # Fetch active phase info (name, dates, target) + resolve target.
+    phase = _fetch_active_phase(db, semester_id)
+    phase_target = phase.get("target_pct") if phase else None
+    target = engine.resolve_target(phase_target, user_target)
 
     try:
         ctx = load_semester_context(db, semester_id)
@@ -75,6 +84,7 @@ def get_semester_forecast(
     today = _date.today()
     subject_ids = [s["id"] for s in ctx.subjects]
     totals = load_attendance_totals(db, user_id, subject_ids)
+    # Remaining classes through the full semester — attendance is continuous.
     remaining_counts = ctx.remaining_counts(section, batch, today)
 
     # Next attendance-bearing session per subject (from the same schedule
@@ -136,6 +146,12 @@ def get_semester_forecast(
 
     return {
         "target": target,
+        "phase": {
+            "name": phase.get("name", "Semester") if phase else "Semester",
+            "start_date": phase.get("start_date", "") if phase else "",
+            "end_date": phase.get("end_date", "") if phase else "",
+            "target_pct": phase.get("target_pct", 85) if phase else 85,
+        },
         "semester": {
             "id": semester_id,
             "start_date": ctx.start_date.isoformat(),

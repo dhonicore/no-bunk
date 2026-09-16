@@ -23,7 +23,7 @@ export function Button({
   const variantClasses = {
     default: "nb-btn",
     primary: "nb-btn nb-btn-primary",
-    ghost: "nb-btn bg-transparent border-transparent shadow-none hover:bg-gray-100",
+    ghost: "nb-btn bg-transparent border-transparent shadow-none hover:bg-surface",
   };
 
   return (

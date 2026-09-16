@@ -245,3 +245,22 @@ export async function fetchUpcoming(semesterId: string): Promise<UpcomingRespons
 export async function fetchUpcomingForecast(days: number = 7): Promise<UpcomingForecastResponse> {
   return apiFetch<UpcomingForecastResponse>(`/api/forecast/upcoming?days=${days}`);
 }
+
+// ── User profile API ──────────────────────────────────────
+
+export interface UserProfileData {
+  name: string;
+  email: string;
+  section: string;
+  batch: string;
+}
+
+export async function fetchUserProfile(): Promise<UserProfileData> {
+  const raw = await apiFetch<Record<string, unknown>>(`/api/users/me`);
+  return {
+    name: String(raw.name ?? ""),
+    email: String(raw.email ?? ""),
+    section: String(raw.section ?? ""),
+    batch: String(raw.batch ?? ""),
+  };
+}

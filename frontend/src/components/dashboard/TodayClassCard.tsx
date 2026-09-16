@@ -9,7 +9,7 @@ interface TodayClassCardProps {
 }
 
 export function TodayClassCard({ classItem, index, isRecording, onRecord }: TodayClassCardProps) {
-  const { subject, time, endTime, room, canBunk, recordedStatus, afterSkipPercentage, bunkReason } = classItem;
+  const { subject, time, endTime, canBunk, recordedStatus, afterSkipPercentage, bunkReason } = classItem;
   const isZero = subject.total === 0;
   const isRecorded = recordedStatus !== null;
 
@@ -32,9 +32,6 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
               </h3>
               <div className="font-body text-[13px] text-ink-muted mt-1">
                 {time} — {endTime}
-                {room && (
-                  <span className="text-ink-faint"> · {room}</span>
-                )}
               </div>
             </div>
             {isRecorded && (

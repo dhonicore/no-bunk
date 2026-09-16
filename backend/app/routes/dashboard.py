@@ -40,17 +40,17 @@ def get_dashboard(
     # ── Fetch shared semester data + user-specific data ─────
     # Reuse the semester context cache for subjects (shared, immutable).
     # Fetch phases + user-specific data in parallel.
-    def _fetch_phase_target():
+    def _fetch_phase():
         try:
             phase_result = (
                 db.table("phases")
-                .select("target_pct")
+                .select("name, start_date, end_date, target_pct")
                 .eq("semester_id", semester_id)
                 .eq("is_active", True)
                 .execute()
             )
             if phase_result.data:
-                return phase_result.data[0].get("target_pct")
+                return phase_result.data[0]
         except Exception:
             pass
         return None
@@ -98,13 +98,14 @@ def get_dashboard(
 
     # Phase + baselines + records in parallel (3 independent queries).
     with ThreadPoolExecutor(max_workers=3) as pool:
-        phase_future = pool.submit(_fetch_phase_target)
+        phase_future = pool.submit(_fetch_phase)
         baselines_future = pool.submit(_fetch_baselines)
         records_future = pool.submit(_fetch_records)
-        phase_target = phase_future.result()
+        phase = phase_future.result()
         baselines_result = baselines_future.result()
         records_result = records_future.result()
 
+    phase_target = phase.get("target_pct") if phase else None
     target = resolve_target(phase_target, user_target)
 
     # ── Build maps from user-specific data ──────────────────
@@ -150,5 +151,11 @@ def get_dashboard(
     return {
         **overall,
         "target": target,
+        "phase": {
+            "name": phase.get("name", "Semester") if phase else "Semester",
+            "start_date": phase.get("start_date", "") if phase else "",
+            "end_date": phase.get("end_date", "") if phase else "",
+            "target_pct": phase.get("target_pct", 85) if phase else 85,
+        },
         "subjects": subject_stats,
     }

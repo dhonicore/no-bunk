@@ -71,6 +71,7 @@ type DashboardState =
       todayForecast: TodayForecastResponse;
       semesterSubjects: SubjectForecast[];
       semesterTarget: number;
+      semesterPhase: { name: string; start_date: string; end_date: string; target_pct: number };
     };
 
 export function Dashboard() {
@@ -100,6 +101,7 @@ export function Dashboard() {
         todayForecast: today,
         semesterSubjects: semester.subjects,
         semesterTarget: semester.target,
+        semesterPhase: semester.phase,
       });
     } catch (err) {
       setState({
@@ -163,7 +165,7 @@ export function Dashboard() {
     );
   }
 
-  const { dashboard, todayClasses, todayForecast, semesterSubjects, semesterTarget } = state;
+  const { dashboard, todayClasses, todayForecast, semesterSubjects, semesterTarget, semesterPhase } = state;
 
   const showAsHoliday = todayForecast.is_holiday || todayForecast.is_blackout;
 
@@ -226,7 +228,7 @@ export function Dashboard() {
         recordingId={recordingId}
         onRecord={handleRecord}
       />
-      <SemesterSection subjects={semesterSubjects} target={semesterTarget} />
+      <SemesterSection subjects={semesterSubjects} target={semesterTarget} phaseName={semesterPhase.name} />
       <UpcomingSchedule />
     </div>
   );

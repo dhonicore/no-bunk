@@ -457,9 +457,9 @@ phases AS (
         (SELECT semester_id FROM sem), p.name,
         p.start_date::date, p.end_date::date, p.target_pct, p.is_active
     FROM (VALUES
-        ('IAT 1',    '2026-09-08', '2026-09-30', 75, FALSE),
+        ('IAT 1',    '2026-09-08', '2026-09-30', 75, TRUE),
         ('IAT 2',    '2026-10-01', '2026-10-31', 80, FALSE),
-        ('End-Sem',  '2026-11-01', '2026-12-31', 85, TRUE)
+        ('End-Sem',  '2026-11-01', '2026-12-31', 85, FALSE)
     ) AS p(name, start_date, end_date, target_pct, is_active)
     ON CONFLICT DO NOTHING
 ),

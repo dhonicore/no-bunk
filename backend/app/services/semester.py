@@ -126,6 +126,9 @@ class SemesterContext:
         Scheduled sessions per subject_id AFTER `after` (exclusive)
         through semester end. `after` is normally today: classes already
         conducted today are history, future sessions are the buffer.
+
+        Attendance is continuous across the entire semester — phases only
+        change the target percentage, not the attendance window.
         """
         after = _to_date(after)
         start = (after + _timedelta(days=1)) if after else self.start_date

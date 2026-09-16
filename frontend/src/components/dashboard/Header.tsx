@@ -22,7 +22,7 @@ export function Header({ userName, section, batch }: HeaderProps) {
         </div>
         <div className="text-right">
           <div className="font-display text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted">
-            {section}{batch}
+            {section}{batch ? `-${batch}` : ""}
           </div>
           <div className="font-body text-[12px] text-ink-faint mt-0.5">
             {formatDate(today)}

@@ -4,6 +4,7 @@ import { cn } from "../../lib/utils";
 interface SemesterSectionProps {
   subjects: SubjectForecast[];
   target: number;
+  phaseName: string;
 }
 
 function formatNextClass(next: SubjectForecast["next_class"]): string {
@@ -14,13 +15,13 @@ function formatNextClass(next: SubjectForecast["next_class"]): string {
   return `${day} ${date} · ${next.start_time}`;
 }
 
-export function SemesterSection({ subjects, target }: SemesterSectionProps) {
+export function SemesterSection({ subjects, target, phaseName }: SemesterSectionProps) {
   if (subjects.length === 0) return null;
 
   return (
     <section className="px-4 mb-6">
       <h2 className="font-display text-[11px] font-bold uppercase tracking-[0.15em] text-ink-faint mb-3">
-        Semester buffer · target {target}%
+        {phaseName} Attendance · target {target}%
       </h2>
       <div className="flex flex-col gap-2">
         {subjects.map((s) => {
