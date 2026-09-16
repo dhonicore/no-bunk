@@ -1,7 +1,10 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../lib/auth";
-import { fetchUserProfile, type UserProfileData } from "../lib/api";
+import { fetchUserProfile, patchUser, type UserProfileData } from "../lib/api";
+import { cn } from "../lib/utils";
+
+const TARGETS = [75, 80, 85] as const;
 
 export function Profile() {
   const { user, logout } = useAuth();
@@ -9,18 +12,40 @@ export function Profile() {
   const [profile, setProfile] = useState<UserProfileData | null>(null);
   const [loading, setLoading] = useState(true);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [savingTarget, setSavingTarget] = useState(false);
 
   useEffect(() => {
     fetchUserProfile()
       .then(setProfile)
       .catch(() => {
-        // Fallback to auth context data
         if (user) {
-          setProfile({ name: user.name, email: user.email, section: "", batch: "" });
+          setProfile({
+            name: user.name,
+            email: user.email,
+            section: "",
+            batch: "",
+            attendance_target: 85,
+          });
         }
       })
       .finally(() => setLoading(false));
   }, [user]);
+
+  const handleTargetChange = useCallback(
+    async (target: number) => {
+      if (!profile || savingTarget || profile.attendance_target === target) return;
+      setSavingTarget(true);
+      try {
+        await patchUser({ attendance_target: target });
+        setProfile((prev) => (prev ? { ...prev, attendance_target: target } : prev));
+      } catch {
+        // ignore — profile stays on old value
+      } finally {
+        setSavingTarget(false);
+      }
+    },
+    [profile, savingTarget],
+  );
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -77,6 +102,31 @@ export function Profile() {
           <div className="font-display text-[15px] font-semibold text-ink">
             {profile?.section}
             {profile?.batch ? `-${profile.batch}` : ""}
+          </div>
+        </div>
+
+        {/* Attendance Target */}
+        <div className="nb-card-static px-5 py-4">
+          <div className="font-display text-[11px] font-bold uppercase tracking-[0.12em] text-ink-faint mb-3">
+            Attendance Target
+          </div>
+          <div className="flex gap-2">
+            {TARGETS.map((t) => (
+              <button
+                key={t}
+                onClick={() => handleTargetChange(t)}
+                disabled={savingTarget}
+                className={cn(
+                  "flex-1 py-2.5 text-[13px] font-display font-bold border-2 transition-all",
+                  profile?.attendance_target === t
+                    ? "border-ink bg-ink text-surface shadow-brutal-sm"
+                    : "border-border-soft bg-surface text-ink-faint hover:border-ink hover:text-ink",
+                  savingTarget && "opacity-50 pointer-events-none",
+                )}
+              >
+                {t}%
+              </button>
+            ))}
           </div>
         </div>
 

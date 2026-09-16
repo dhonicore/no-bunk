@@ -253,6 +253,7 @@ export interface UserProfileData {
   email: string;
   section: string;
   batch: string;
+  attendance_target: number;
 }
 
 export async function fetchUserProfile(): Promise<UserProfileData> {
@@ -262,5 +263,6 @@ export async function fetchUserProfile(): Promise<UserProfileData> {
     email: String(raw.email ?? ""),
     section: String(raw.section ?? ""),
     batch: String(raw.batch ?? ""),
+    attendance_target: Number(raw.attendance_target ?? 85),
   };
 }

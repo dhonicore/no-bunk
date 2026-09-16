@@ -105,8 +105,9 @@ def get_dashboard(
         baselines_result = baselines_future.result()
         records_result = records_future.result()
 
-    phase_target = phase.get("target_pct") if phase else None
-    target = resolve_target(phase_target, user_target)
+    # Phase for display label only — it does NOT control the target.
+    # User's attendance_target is the source of truth.
+    target = resolve_target(None, user_target)
 
     # ── Build maps from user-specific data ──────────────────
     baseline_map: dict = {b["subject_id"]: b for b in baselines_result}

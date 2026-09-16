@@ -1,5 +1,10 @@
-from pydantic import BaseModel, Field
+import logging
+from pydantic import BaseModel, Field, field_validator
 from datetime import datetime
+
+logger = logging.getLogger(__name__)
+
+VALID_TARGETS = {75, 80, 85}
 
 
 class User(BaseModel):
@@ -31,3 +36,11 @@ class UserPatch(BaseModel):
     attendance_target: int | None = Field(default=None, ge=0, le=100)
     onboarded: bool | None = None
     semester_id: str | None = None
+
+    @field_validator("attendance_target")
+    @classmethod
+    def _validate_target(cls, v: int | None) -> int | None:
+        if v is not None and v not in VALID_TARGETS:
+            logger.warning("invalid attendance_target %d, falling back to 85", v)
+            return 85
+        return v

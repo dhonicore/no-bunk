@@ -49,11 +49,13 @@ def _fetch_active_phase(db, semester_id: str) -> dict | None:
     return None
 
 
-def _resolve_target(db, semester_id: str, user_target: int) -> float:
-    """Active phase target wins; else the user's target. Same as dashboard."""
-    phase = _fetch_active_phase(db, semester_id)
-    phase_target = phase.get("target_pct") if phase else None
-    return engine.resolve_target(phase_target, user_target)
+def _resolve_target(user_target: int) -> float:
+    """User's attendance_target is the source of truth.
+
+    Phase is_active no longer controls the forecast/buffer target.
+    The user selects 75/80/85 and that value is used directly.
+    """
+    return engine.resolve_target(None, user_target)
 
 
 @router.get("/semester")
@@ -71,10 +73,9 @@ def get_semester_forecast(
     if not semester_id:
         raise HTTPException(status_code=400, detail="User is not enrolled in a semester")
 
-    # Fetch active phase info (name, dates, target) + resolve target.
+    # Fetch active phase for display label only — it does NOT control the target.
     phase = _fetch_active_phase(db, semester_id)
-    phase_target = phase.get("target_pct") if phase else None
-    target = engine.resolve_target(phase_target, user_target)
+    target = _resolve_target(user_target)
 
     try:
         ctx = load_semester_context(db, semester_id)
@@ -187,7 +188,7 @@ def get_today_forecast(
     else:
         resolved = _date.today()
 
-    target = _resolve_target(db, semester_id, user_target)
+    target = _resolve_target(user_target)
 
     try:
         ctx = load_semester_context(db, semester_id)
@@ -276,7 +277,7 @@ def get_upcoming_forecast(
     if not semester_id:
         return {"days": []}
 
-    target = _resolve_target(db, semester_id, user_target)
+    target = _resolve_target(user_target)
 
     try:
         ctx = load_semester_context(db, semester_id)
