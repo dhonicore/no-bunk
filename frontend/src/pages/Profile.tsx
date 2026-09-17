@@ -2,16 +2,15 @@ import { useState, useCallback, useMemo } from "react";
 import { useAuth } from "../lib/auth";
 import { fetchUserProfile, patchUser, type UserProfileData } from "../lib/api";
 import { cn } from "../lib/utils";
-import { useCachedQuery } from "../lib/useCachedQuery";
+import { useCachedQuery, invalidateCache } from "../lib/useCachedQuery";
 
 const TARGETS = [75, 80, 85] as const;
 
 const fetcherProfile = () => fetchUserProfile();
 
 export function Profile() {
-  const { user, logout } = useAuth();
-  const { data: apiProfile, loading } = useCachedQuery("user-profile", fetcherProfile);
-  const [profile, setProfile] = useState<UserProfileData | null>(null);
+  const { user, logout, setAttendanceTarget } = useAuth();
+  const { data: apiProfile, loading, refetch } = useCachedQuery("user-profile", fetcherProfile);
   const [loggingOut, setLoggingOut] = useState(false);
   const [savingTarget, setSavingTarget] = useState(false);
 
@@ -20,10 +19,10 @@ export function Profile() {
     email: user.email,
     section: "",
     batch: "",
-    attendance_target: 85,
+    attendance_target: user.attendance_target,
   } : null, [user]);
 
-  const effectiveProfile: UserProfileData | null = profile ?? apiProfile ?? fallbackProfile;
+  const effectiveProfile: UserProfileData | null = apiProfile ?? fallbackProfile;
 
   const handleTargetChange = useCallback(
     async (target: number) => {
@@ -31,20 +30,21 @@ export function Profile() {
       setSavingTarget(true);
       try {
         await patchUser({ attendance_target: target });
-        setProfile((prev) => (prev ? { ...prev, attendance_target: target } : {
-          name: effectiveProfile.name,
-          email: effectiveProfile.email,
-          section: effectiveProfile.section,
-          batch: effectiveProfile.batch,
-          attendance_target: target,
-        }));
+        setAttendanceTarget(target);
+        // Invalidate all target-dependent caches
+        invalidateCache("dashboard");
+        invalidateCache("today-forecast");
+        invalidateCache("semester-forecast");
+        invalidateCache("upcoming-forecast");
+        invalidateCache("user-profile");
+        refetch();
       } catch {
         // ignore
       } finally {
         setSavingTarget(false);
       }
     },
-    [effectiveProfile, savingTarget],
+    [effectiveProfile, savingTarget, setAttendanceTarget, refetch],
   );
 
   const handleLogout = async () => {

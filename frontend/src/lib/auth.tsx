@@ -17,6 +17,7 @@ interface User {
   name: string;
   email: string;
   onboarded: boolean;
+  attendance_target: number;
 }
 
 interface AuthContextValue {
@@ -27,6 +28,7 @@ interface AuthContextValue {
   logout: () => Promise<void>;
   completeOnboarding: () => void;
   refreshProfile: () => Promise<void>;
+  setAttendanceTarget: (target: number) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -57,7 +59,7 @@ async function fetchProfileWithToken(
   });
 
   if (res.status === 404) {
-    return { id: userId, name: "", email: "", onboarded: false };
+    return { id: userId, name: "", email: "", onboarded: false, attendance_target: 85 };
   }
 
   if (res.status === 409) {
@@ -80,6 +82,7 @@ async function fetchProfileWithToken(
     name: profile.name ?? "",
     email: profile.email ?? "",
     onboarded: profile.onboarded ?? false,
+    attendance_target: Number(profile.attendance_target ?? 85),
   };
 }
 
@@ -130,6 +133,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             name: "",
             email: session.user.email ?? "",
             onboarded: false,
+            attendance_target: 85,
           });
           setStatus("authenticated");
         }
@@ -179,6 +183,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const setAttendanceTarget = useCallback((target: number) => {
+    setUser((prev) => (prev ? { ...prev, attendance_target: target } : prev));
+  }, []);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       status,
@@ -188,8 +196,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       logout,
       completeOnboarding,
       refreshProfile,
+      setAttendanceTarget,
     }),
-    [status, user, conflict, login, logout, completeOnboarding, refreshProfile],
+    [status, user, conflict, login, logout, completeOnboarding, refreshProfile, setAttendanceTarget],
   );
 
   return (

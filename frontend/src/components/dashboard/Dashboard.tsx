@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, useEffect } from "react";
 import { useAuth } from "../../lib/auth";
 import {
   fetchDashboard,
@@ -68,7 +68,7 @@ const fetcherSemesterForecast = () => fetchSemesterForecast();
 const fetcherUpcomingForecast = () => fetchUpcomingForecast(7);
 
 export function Dashboard() {
-  const { user } = useAuth();
+  const { user, setAttendanceTarget } = useAuth();
 
   const dashQuery = useCachedQuery("dashboard", fetcherDashboard);
   const todayQuery = useCachedQuery("today-forecast", fetcherTodayForecast);
@@ -76,7 +76,7 @@ export function Dashboard() {
   const upcomingQuery = useCachedQuery("upcoming-forecast", fetcherUpcomingForecast);
 
   const [recordingId, setRecordingId] = useState<string | null>(null);
-  const [currentTarget, setCurrentTarget] = useState<number>(85);
+  const [pendingTarget, setPendingTarget] = useState<number | null>(null);
 
   const dash = dashQuery.data;
   const today = todayQuery.data;
@@ -88,6 +88,16 @@ export function Dashboard() {
 
   const userName = user?.name ?? "";
 
+  // Clear pendingTarget once the cache delivers fresh data matching it
+  useEffect(() => {
+    if (pendingTarget !== null && dash && dash.target === pendingTarget) {
+      setPendingTarget(null);
+    }
+  }, [pendingTarget, dash]);
+
+  // Authoritative target: pending user choice > backend value > auth value
+  const effectiveTarget = pendingTarget ?? dash?.target ?? user?.attendance_target ?? 85;
+
   const todayClasses = useMemo(() => {
     if (!today || !dash) return [];
     const target = dash.target;
@@ -98,16 +108,26 @@ export function Dashboard() {
 
   const handleTargetChange = useCallback(
     async (target: number) => {
-      if (!dash || target === currentTarget) return;
-      setCurrentTarget(target);
+      if (!dash || target === effectiveTarget) return;
+      setPendingTarget(target);
 
       try {
         await patchUser({ attendance_target: target });
+        setAttendanceTarget(target);
+        // Invalidate all caches that depend on attendance_target
+        invalidateCache("dashboard");
+        invalidateCache("today-forecast");
+        invalidateCache("semester-forecast");
+        invalidateCache("upcoming-forecast");
+        dashQuery.refetch();
+        todayQuery.refetch();
+        semesterQuery.refetch();
+        upcomingQuery.refetch();
       } catch {
-        setCurrentTarget(dash.target);
+        setPendingTarget(null);
       }
     },
-    [dash, currentTarget],
+    [dash, effectiveTarget, setAttendanceTarget, dashQuery, todayQuery, semesterQuery, upcomingQuery],
   );
 
   const handleRecord = useCallback(
@@ -163,7 +183,6 @@ export function Dashboard() {
 
   if (!dash || !today || !semester) return null;
 
-  const effectiveTarget = currentTarget;
   const displayTodayClasses = todayClasses.length > 0
     ? joinTodayClasses(today, dash.subjects, effectiveTarget)
     : todayClasses;
