@@ -1,18 +1,10 @@
-import { useState, useEffect } from "react";
+import { useCachedQuery } from "../lib/useCachedQuery";
 import { fetchWeekTimetable } from "../lib/api";
-import type { WeekTimetableResponse } from "../types";
+
+const fetcherWeekTimetable = () => fetchWeekTimetable();
 
 export function Timetable() {
-  const [week, setWeek] = useState<WeekTimetableResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    fetchWeekTimetable()
-      .then(setWeek)
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : "Failed to load timetable")
-      );
-  }, []);
+  const { data: week, error } = useCachedQuery("week-timetable", fetcherWeekTimetable);
 
   return (
     <div>

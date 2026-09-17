@@ -1,48 +1,50 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { useAuth } from "../lib/auth";
 import { fetchUserProfile, patchUser, type UserProfileData } from "../lib/api";
 import { cn } from "../lib/utils";
+import { useCachedQuery } from "../lib/useCachedQuery";
 
 const TARGETS = [75, 80, 85] as const;
 
+const fetcherProfile = () => fetchUserProfile();
+
 export function Profile() {
   const { user, logout } = useAuth();
+  const { data: apiProfile, loading } = useCachedQuery("user-profile", fetcherProfile);
   const [profile, setProfile] = useState<UserProfileData | null>(null);
-  const [loading, setLoading] = useState(true);
   const [loggingOut, setLoggingOut] = useState(false);
   const [savingTarget, setSavingTarget] = useState(false);
 
-  useEffect(() => {
-    fetchUserProfile()
-      .then(setProfile)
-      .catch(() => {
-        if (user) {
-          setProfile({
-            name: user.name,
-            email: user.email,
-            section: "",
-            batch: "",
-            attendance_target: 85,
-          });
-        }
-      })
-      .finally(() => setLoading(false));
-  }, [user]);
+  const fallbackProfile = useMemo(() => user ? {
+    name: user.name,
+    email: user.email,
+    section: "",
+    batch: "",
+    attendance_target: 85,
+  } : null, [user]);
+
+  const effectiveProfile: UserProfileData | null = profile ?? apiProfile ?? fallbackProfile;
 
   const handleTargetChange = useCallback(
     async (target: number) => {
-      if (!profile || savingTarget || profile.attendance_target === target) return;
+      if (!effectiveProfile || savingTarget || effectiveProfile.attendance_target === target) return;
       setSavingTarget(true);
       try {
         await patchUser({ attendance_target: target });
-        setProfile((prev) => (prev ? { ...prev, attendance_target: target } : prev));
+        setProfile((prev) => (prev ? { ...prev, attendance_target: target } : {
+          name: effectiveProfile.name,
+          email: effectiveProfile.email,
+          section: effectiveProfile.section,
+          batch: effectiveProfile.batch,
+          attendance_target: target,
+        }));
       } catch {
         // ignore
       } finally {
         setSavingTarget(false);
       }
     },
-    [profile, savingTarget],
+    [effectiveProfile, savingTarget],
   );
 
   const handleLogout = async () => {
@@ -54,7 +56,7 @@ export function Profile() {
     }
   };
 
-  if (loading) {
+  if (loading && !effectiveProfile) {
     return (
       <div className="px-5 pt-8 text-center">
         <div className="text-[14px] font-medium text-ink-faint animate-pulse">
@@ -63,6 +65,8 @@ export function Profile() {
       </div>
     );
   }
+
+  if (!effectiveProfile) return null;
 
   return (
     <div className="px-5 pt-6">
@@ -77,7 +81,7 @@ export function Profile() {
             Name
           </div>
           <div className="text-[15px] font-semibold text-ink">
-            {profile?.name || "Not set"}
+            {effectiveProfile.name || "Not set"}
           </div>
         </div>
 
@@ -87,7 +91,7 @@ export function Profile() {
             Email
           </div>
           <div className="text-[15px] font-semibold text-ink">
-            {profile?.email || "Not set"}
+            {effectiveProfile.email || "Not set"}
           </div>
         </div>
 
@@ -97,8 +101,8 @@ export function Profile() {
             Section & Batch
           </div>
           <div className="text-[15px] font-semibold text-ink">
-            {profile?.section}
-            {profile?.batch ? `-${profile.batch}` : ""}
+            {effectiveProfile.section}
+            {effectiveProfile.batch ? `-${effectiveProfile.batch}` : ""}
           </div>
         </div>
 
@@ -115,7 +119,7 @@ export function Profile() {
                 disabled={savingTarget}
                 className={cn(
                   "flex-1 py-2.5 text-[13px] font-semibold rounded-lg transition-all duration-150",
-                  profile?.attendance_target === t
+                  effectiveProfile.attendance_target === t
                     ? "bg-ink text-bg"
                     : "bg-surface-elevated text-ink-faint hover:text-ink",
                   savingTarget && "opacity-50 pointer-events-none",

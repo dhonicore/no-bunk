@@ -1,21 +1,21 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { useAuth } from "../../lib/auth";
 import {
   fetchDashboard,
   fetchTodayForecast,
   fetchSemesterForecast,
+  fetchUpcomingForecast,
   recordAttendance,
   patchUser,
-  type DashboardData,
 } from "../../lib/api";
 import { cn } from "../../lib/utils";
+import { useCachedQuery, invalidateCache } from "../../lib/useCachedQuery";
 import { Header } from "./Header";
 import { TodayClassCard } from "./TodayClassCard";
 import { SubjectsOverview } from "./SubjectsOverview";
 import { UpcomingSchedule } from "./UpcomingSchedule";
 import type {
   SubjectAttendance,
-  SubjectForecast,
   TodayClass,
   TodayForecastResponse,
 } from "../../types";
@@ -62,111 +62,75 @@ function joinTodayClasses(
   });
 }
 
-type DashboardState =
-  | { phase: "loading" }
-  | { phase: "error"; message: string }
-  | {
-      phase: "ready";
-      dashboard: DashboardData;
-      todayClasses: TodayClass[];
-      todayForecast: TodayForecastResponse;
-      semesterSubjects: SubjectForecast[];
-      semesterTarget: number;
-    };
+const fetcherDashboard = () => fetchDashboard();
+const fetcherTodayForecast = () => fetchTodayForecast();
+const fetcherSemesterForecast = () => fetchSemesterForecast();
+const fetcherUpcomingForecast = () => fetchUpcomingForecast(7);
 
 export function Dashboard() {
   const { user } = useAuth();
-  const [state, setState] = useState<DashboardState>({ phase: "loading" });
+
+  const dashQuery = useCachedQuery("dashboard", fetcherDashboard);
+  const todayQuery = useCachedQuery("today-forecast", fetcherTodayForecast);
+  const semesterQuery = useCachedQuery("semester-forecast", fetcherSemesterForecast);
+  const upcomingQuery = useCachedQuery("upcoming-forecast", fetcherUpcomingForecast);
+
   const [recordingId, setRecordingId] = useState<string | null>(null);
   const [currentTarget, setCurrentTarget] = useState<number>(85);
 
-  const loadData = useCallback(async () => {
-    try {
-      const [dash, today, semester] = await Promise.all([
-        fetchDashboard(),
-        fetchTodayForecast(),
-        fetchSemesterForecast(),
-      ]);
+  const dash = dashQuery.data;
+  const today = todayQuery.data;
+  const semester = semesterQuery.data;
+  const upcoming = upcomingQuery.data;
 
-      const userTarget = dash.target;
+  const loading = dashQuery.loading || todayQuery.loading || semesterQuery.loading;
+  const error = dashQuery.error || todayQuery.error || semesterQuery.error;
 
-      dash.userName = user?.name ?? "";
-      dash.section = today.section;
-      dash.batch = today.batch ?? "";
+  const userName = user?.name ?? "";
 
-      const todayClasses = joinTodayClasses(today, dash.subjects, userTarget);
+  const todayClasses = useMemo(() => {
+    if (!today || !dash) return [];
+    const target = dash.target;
+    return joinTodayClasses(today, dash.subjects, target);
+  }, [today, dash]);
 
-      setCurrentTarget(userTarget);
-
-      setState({
-        phase: "ready",
-        dashboard: dash,
-        todayClasses,
-        todayForecast: today,
-        semesterSubjects: semester.subjects,
-        semesterTarget: semester.target,
-      });
-    } catch (err) {
-      setState({
-        phase: "error",
-        message: err instanceof Error ? err.message : "Failed to load dashboard",
-      });
-    }
-  }, [user?.name]);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+  const semesterSubjects = useMemo(() => semester?.subjects ?? [], [semester]);
 
   const handleTargetChange = useCallback(
     async (target: number) => {
-      if (state.phase !== "ready" || target === currentTarget) return;
+      if (!dash || target === currentTarget) return;
       setCurrentTarget(target);
-
-      const todayClasses = joinTodayClasses(
-        state.todayForecast,
-        state.dashboard.subjects,
-        target
-      );
-      setState((s) =>
-        s.phase === "ready" ? { ...s, todayClasses } : s
-      );
 
       try {
         await patchUser({ attendance_target: target });
       } catch {
-        setCurrentTarget(state.dashboard.target);
-        const todayClasses = joinTodayClasses(
-          state.todayForecast,
-          state.dashboard.subjects,
-          state.dashboard.target
-        );
-        setState((s) =>
-          s.phase === "ready" ? { ...s, todayClasses } : s
-        );
+        setCurrentTarget(dash.target);
       }
     },
-    [state, currentTarget]
+    [dash, currentTarget],
   );
 
   const handleRecord = useCallback(
     async (subjectId: string, status: "present" | "absent") => {
-      if (state.phase !== "ready") return;
+      if (!today) return;
       setRecordingId(subjectId);
 
       try {
-        await recordAttendance(subjectId, state.todayForecast.date, status);
-        await loadData();
+        await recordAttendance(subjectId, today.date, status);
+        invalidateCache("dashboard");
+        invalidateCache("today-forecast");
+        dashQuery.refetch();
+        todayQuery.refetch();
       } catch (err) {
         console.error("Failed to record attendance:", err);
       } finally {
         setRecordingId(null);
       }
     },
-    [state, loadData]
+    [today, dashQuery, todayQuery],
   );
 
-  if (state.phase === "loading") {
+  if (loading && !dash) {
     return (
       <div className="px-5 pt-16 text-center">
         <div className="text-[14px] font-medium text-ink-faint animate-pulse">
@@ -176,7 +140,7 @@ export function Dashboard() {
     );
   }
 
-  if (state.phase === "error") {
+  if (error && !dash) {
     return (
       <div className="px-5 pt-12">
         <div className="nb-card-static px-5 py-10 text-center">
@@ -184,7 +148,7 @@ export function Dashboard() {
             Something went wrong
           </p>
           <p className="text-[13px] text-ink-muted mb-5">
-            {state.message}
+            {error}
           </p>
           <button
             onClick={() => window.location.reload()}
@@ -197,15 +161,21 @@ export function Dashboard() {
     );
   }
 
-  const { dashboard, todayClasses, todayForecast, semesterSubjects } = state;
-  const showAsHoliday = todayForecast.is_holiday || todayForecast.is_blackout;
+  if (!dash || !today || !semester) return null;
+
+  const effectiveTarget = currentTarget;
+  const displayTodayClasses = todayClasses.length > 0
+    ? joinTodayClasses(today, dash.subjects, effectiveTarget)
+    : todayClasses;
+
+  const showAsHoliday = today.is_holiday || today.is_blackout;
 
   return (
     <div>
       <Header
-        userName={dashboard.userName}
-        section={dashboard.section}
-        batch={dashboard.batch}
+        userName={userName}
+        section={today.section}
+        batch={today.batch ?? ""}
       />
 
       {/* Attendance overview */}
@@ -217,7 +187,7 @@ export function Dashboard() {
             </div>
             <div className="flex items-baseline gap-1">
               <span className="text-[48px] font-bold tracking-[-0.03em] leading-none text-ink">
-                {dashboard.overallPercentage}
+                {dash.overallPercentage}
               </span>
               <span className="text-[28px] font-semibold text-ink-muted">%</span>
             </div>
@@ -235,7 +205,7 @@ export function Dashboard() {
                   onClick={() => handleTargetChange(t)}
                   className={cn(
                     "flex-1 py-2 text-[13px] font-semibold rounded-lg transition-all duration-150",
-                    currentTarget === t
+                    effectiveTarget === t
                       ? "bg-ink text-bg"
                       : "bg-surface-elevated text-ink-faint hover:text-ink"
                   )}
@@ -249,7 +219,7 @@ export function Dashboard() {
           {/* Stats */}
           <div className="flex items-center justify-between text-[13px]">
             <span className="text-ink-muted">
-              {dashboard.totalPresent}/{dashboard.totalConducted} attended
+              {dash.totalPresent}/{dash.totalConducted} attended
             </span>
             <span className="text-ink-faint">
               {semesterSubjects.reduce((a, s) => a + s.remaining_classes, 0)} classes remaining this semester
@@ -267,20 +237,20 @@ export function Dashboard() {
         {showAsHoliday ? (
           <div className="nb-card-static px-5 py-8 text-center">
             <p className="text-[15px] font-semibold text-ink mb-1">
-              {todayForecast.is_blackout
-                ? (todayForecast.blackout_title ?? "No classes today.")
+              {today.is_blackout
+                ? (today.blackout_title ?? "No classes today.")
                 : "Holiday today."}
             </p>
             <p className="text-[13px] text-ink-faint">No classes scheduled.</p>
           </div>
-        ) : todayClasses.length === 0 ? (
+        ) : displayTodayClasses.length === 0 ? (
           <div className="nb-card-static px-5 py-8 text-center">
             <p className="text-[15px] font-semibold text-ink mb-1">No classes today.</p>
             <p className="text-[13px] text-ink-faint">Enjoy your day off.</p>
           </div>
         ) : (
           <div className="flex flex-col gap-2.5">
-            {todayClasses.map((classItem, index) => (
+            {displayTodayClasses.map((classItem, index) => (
               <TodayClassCard
                 key={classItem.id}
                 classItem={classItem}
@@ -297,9 +267,7 @@ export function Dashboard() {
       <SubjectsOverview subjects={semesterSubjects} />
 
       {/* Upcoming */}
-      <UpcomingSchedule />
+      <UpcomingSchedule days={upcoming?.days ?? null} />
     </div>
   );
 }
-
-

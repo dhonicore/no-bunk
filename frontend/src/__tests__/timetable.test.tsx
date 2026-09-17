@@ -3,7 +3,8 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Timetable } from '../pages/Timetable';
 import { UpcomingSchedule } from '../components/dashboard/UpcomingSchedule';
-import { fetchWeekTimetable, fetchUpcomingForecast } from '../lib/api';
+import { fetchWeekTimetable } from '../lib/api';
+import { invalidateCache } from '../lib/useCachedQuery';
 import type { WeekTimetableResponse, TodayForecastResponse } from '../types';
 
 vi.mock('../lib/api', () => ({
@@ -12,7 +13,6 @@ vi.mock('../lib/api', () => ({
 }));
 
 const mockedWeek = vi.mocked(fetchWeekTimetable);
-const mockedUpcoming = vi.mocked(fetchUpcomingForecast);
 
 function weekDay(
   dow: number,
@@ -99,6 +99,7 @@ function renderWithRouter(ui: React.ReactElement) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  invalidateCache('week-timetable');
 });
 
 describe('Timetable page (weekly only)', () => {
@@ -147,7 +148,7 @@ describe('Timetable page (weekly only)', () => {
 });
 
 describe('UpcomingSchedule (date-resolved)', () => {
-  function mockSevenDays() {
+  function buildDays() {
     const tue = [
       { subject_id: 'os', subject_name: 'OS', is_lab: false, start_time: '08:00', end_time: '09:00', room: 'Room 301', batch: null, recorded_status: null, current_percentage: 66.7, after_skip_percentage: 50, can_bunk_today: false, reason: 'x' },
       { subject_id: 'jlab', subject_name: 'Java Lab', is_lab: true, start_time: '14:00', end_time: '16:00', room: 'Lab 102', batch: 'A2', recorded_status: null, current_percentage: 100, after_skip_percentage: 50, can_bunk_today: false, reason: 'x' },
@@ -176,40 +177,30 @@ describe('UpcomingSchedule (date-resolved)', () => {
         days.push(todayPayload(iso, { effective_day: 'tuesday', classes: tue as never }));
       }
     }
-    mockedUpcoming.mockResolvedValue({ days });
+    return days;
   }
 
   it('shows override labels instead of the plain weekday timetable', async () => {
-    mockSevenDays();
-    render(<UpcomingSchedule />);
+    const days = buildDays();
+    render(<UpcomingSchedule days={days} />);
 
-    await waitFor(() =>
-      expect(screen.getByText('Saturday timetable')).toBeInTheDocument(),
-    );
+    expect(screen.getByText('Saturday timetable')).toBeInTheDocument();
     expect(screen.queryByText('Tuesday timetable')).not.toBeInTheDocument();
   });
 
   it('shows holiday and blackout states with no classes', async () => {
-    mockSevenDays();
-    render(<UpcomingSchedule />);
+    const days = buildDays();
+    render(<UpcomingSchedule days={days} />);
 
-    await waitFor(() => expect(screen.getByText('Holiday')).toBeInTheDocument());
+    expect(screen.getByText('Holiday')).toBeInTheDocument();
     expect(screen.getByText(/IAT-1/)).toBeInTheDocument();
   });
 
-  it('fetches upcoming via batched endpoint (single request, not 7 individual)', async () => {
-    mockSevenDays();
-    render(<UpcomingSchedule />);
-
-    await waitFor(() => expect(mockedUpcoming).toHaveBeenCalledTimes(1));
-    expect(mockedUpcoming).toHaveBeenCalledWith(7);
-  });
-
   it('renders each resolved day with its backend classes', async () => {
-    mockSevenDays();
-    render(<UpcomingSchedule />);
+    const days = buildDays();
+    render(<UpcomingSchedule days={days} />);
 
-    await waitFor(() => expect(screen.getAllByText('DDCO').length).toBeGreaterThanOrEqual(1));
+    expect(screen.getAllByText('DDCO').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Lab').length).toBeGreaterThanOrEqual(1);
   });
 });

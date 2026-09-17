@@ -1,8 +1,4 @@
-import { useState, useEffect } from "react";
-import { fetchUpcomingForecast } from "../../lib/api";
 import type { TodayForecastResponse } from "../../types";
-
-const UPCOMING_DAYS = 7;
 
 function capitalize(s: string): string {
   return s.length > 0 ? s[0].toUpperCase() + s.slice(1) : s;
@@ -38,23 +34,11 @@ function DayStatus({ day }: { day: TodayForecastResponse }) {
   return null;
 }
 
-export function UpcomingSchedule() {
-  const [days, setDays] = useState<TodayForecastResponse[] | null>(null);
+interface UpcomingScheduleProps {
+  days: TodayForecastResponse[] | null;
+}
 
-  useEffect(() => {
-    let cancelled = false;
-    fetchUpcomingForecast(UPCOMING_DAYS)
-      .then((res) => {
-        if (!cancelled) setDays(res.days);
-      })
-      .catch(() => {
-        if (!cancelled) setDays([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
+export function UpcomingSchedule({ days }: UpcomingScheduleProps) {
   return (
     <section className="px-5 mb-6">
       <h2 className="text-[13px] font-semibold text-ink-muted mb-3 px-0.5">
