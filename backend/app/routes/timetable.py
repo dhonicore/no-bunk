@@ -1,4 +1,5 @@
 from datetime import date as _date
+from datetime import timedelta as _timedelta
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_db, get_user_db
@@ -181,9 +182,11 @@ def get_week_schedule(
         raise HTTPException(status_code=404, detail="Semester not found")
 
     days: list[dict] = []
+    today = _date.today()
+    monday = today - _timedelta(days=today.weekday())
     for dow in range(7):
         day_classes = resolve_today_schedule(
-            target_date=_date(2026, 9, 7 + dow),  # Mon 2026-09-07 + dow → dow-aligned
+            target_date=monday + _timedelta(days=dow),
             base_day_of_week=dow,
             entries=ctx.entries,
             holidays=[],

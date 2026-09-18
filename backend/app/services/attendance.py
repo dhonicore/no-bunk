@@ -380,7 +380,7 @@ def target_fraction(target_pct: float) -> Fraction:
 # place — here).
 
 # Event categories that suppress normal attendance classes.
-BLACKOUT_CATEGORIES = frozenset({"iat", "exam", "orientation", "exhibition"})
+BLACKOUT_CATEGORIES = frozenset({"iat", "exam", "exhibition"})
 
 # Categories that NEVER suppress classes (shown in Upcoming only).
 NON_BLACKOUT_CATEGORIES = frozenset({"parents_meet", "general"})
@@ -392,7 +392,9 @@ def expand_event_blackouts(events: list) -> set:
 
     - "iat" events carry an inclusive range: the row's date is the start
       and notes contain "End date: YYYY-MM-DD" (see upcoming.py).
-    - "exam" / "orientation" / "exhibition" black out their single date.
+    - "exam" / "exhibition" black out their single date.
+    - "orientation" / "parents_meet" / "general" are informational only
+      and never suppress classes.
     - Any other category (parents_meet, general, ...) is ignored.
 
     Accepts dicts or objects with .date / .category / .notes attributes.

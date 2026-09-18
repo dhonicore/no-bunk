@@ -116,7 +116,7 @@ HOLIDAYS = [
 # Real ISE events from 002_dev_seed.sql.
 EVENTS = [
     {"title": "3rd Sem. Orientation – ISE Dept.", "date": date(2026, 9, 18),
-     "category": "general", "notes": ""},
+     "category": "orientation", "notes": ""},
     {"title": "Parents Meet (3rd & 5th Sem.)", "date": date(2026, 9, 26),
      "category": "parents_meet", "notes": ""},
     {"title": "IAT-1 (BE-I, III, V sem.)", "date": date(2026, 10, 27),
@@ -455,15 +455,15 @@ def test_16b_range_generation_respects_semester_bounds():
 
 
 def test_blackout_derivation_from_events():
-    """IAT ranges expand; exam/orientation/exhibition black out one day;
-    parents_meet/general never do."""
+    """IAT ranges expand; exam/exhibition black out one day;
+    orientation/parents_meet/general are informational only."""
     assert date(2026, 10, 27) in BLACKOUTS
     assert date(2026, 10, 30) in BLACKOUTS
     assert date(2026, 10, 31) not in BLACKOUTS  # day after IAT-1
     assert date(2026, 12, 21) in BLACKOUTS and date(2026, 12, 24) in BLACKOUTS
     assert date(2026, 12, 26) in BLACKOUTS      # CX test
     assert date(2026, 12, 9) in BLACKOUTS       # exhibition
-    assert date(2026, 9, 18) not in BLACKOUTS   # orientation (informational, not a blackout)
+    assert date(2026, 9, 18) not in BLACKOUTS   # orientation: informational, not a blackout
     assert date(2026, 9, 26) not in BLACKOUTS   # parents meet: informational
     print("  OK  blackouts derived exactly from event categories")
 
