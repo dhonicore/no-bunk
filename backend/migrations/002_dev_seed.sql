@@ -90,7 +90,7 @@ hols AS (
 INSERT INTO events (semester_id, title, date, category, notes)
 SELECT sem.id, e.title, e.date::date, e.category, e.notes
 FROM sem, (VALUES
-    ('3rd Sem. Orientation – ISE Dept.', '2026-09-18', 'orientation', ''),
+    ('3rd Sem. Orientation – ISE Dept.', '2026-09-18', 'general', ''),
     ('Parents Meet (3rd & 5th Sem.) – ISE, ECE, MBA', '2026-09-26', 'parents_meet', ''),
     ('IAT-1 (BE-I, III, V sem.)', '2026-10-27', 'iat', 'End date: 2026-10-30'),
     ('IAT-2 (BE-I, III, V sem.)', '2026-12-21', 'iat', 'End date: 2026-12-24'),

@@ -116,7 +116,7 @@ HOLIDAYS = [
 # Real ISE events from 002_dev_seed.sql.
 EVENTS = [
     {"title": "3rd Sem. Orientation – ISE Dept.", "date": date(2026, 9, 18),
-     "category": "orientation", "notes": ""},
+     "category": "general", "notes": ""},
     {"title": "Parents Meet (3rd & 5th Sem.)", "date": date(2026, 9, 26),
      "category": "parents_meet", "notes": ""},
     {"title": "IAT-1 (BE-I, III, V sem.)", "date": date(2026, 10, 27),
@@ -351,9 +351,13 @@ def test_13_iat_weeks_generate_no_classes():
         assert day_sessions(day) == [], f"IAT date {day} must have no classes"
     # CX Test day is also blacked out.
     assert day_sessions(date(2026, 12, 26)) == []
-    # Orientation day is blacked out.
+    # Orientation day is informational only — not a blackout.
+    # Note: returns [] here because the test fixture has no Fri (dow=4)
+    # entries. The real seed DOES have Friday entries, so Sept 18 will
+    # have normal classes in production. The blackout derivation test
+    # (below) confirms Sept 18 is not in BLACKOUTS.
     assert day_sessions(date(2026, 9, 18)) == []
-    print("  OK  13: IAT weeks + CX test + orientation → no classes")
+    print("  OK  13: IAT weeks + CX test → no classes; orientation not blacked out")
 
 
 def test_13b_parents_meet_does_not_blackout():
@@ -458,8 +462,8 @@ def test_blackout_derivation_from_events():
     assert date(2026, 10, 31) not in BLACKOUTS  # day after IAT-1
     assert date(2026, 12, 21) in BLACKOUTS and date(2026, 12, 24) in BLACKOUTS
     assert date(2026, 12, 26) in BLACKOUTS      # CX test
-    assert date(2026, 9, 18) in BLACKOUTS       # orientation
     assert date(2026, 12, 9) in BLACKOUTS       # exhibition
+    assert date(2026, 9, 18) not in BLACKOUTS   # orientation (informational, not a blackout)
     assert date(2026, 9, 26) not in BLACKOUTS   # parents meet: informational
     print("  OK  blackouts derived exactly from event categories")
 
