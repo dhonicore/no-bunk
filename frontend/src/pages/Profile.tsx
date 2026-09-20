@@ -2,6 +2,7 @@ import { useState, useCallback } from "react";
 import { useAuth } from "../lib/auth";
 import { patchUser } from "../lib/api";
 import { cn } from "../lib/utils";
+import { useSoundEnabled } from "../lib/sound";
 import { invalidateCache } from "../lib/useCachedQuery";
 
 const TARGETS = [75, 80, 85] as const;
@@ -12,6 +13,7 @@ export function Profile() {
   const [savingTarget, setSavingTarget] = useState(false);
   const [pendingTarget, setPendingTarget] = useState<number | null>(null);
   const [targetError, setTargetError] = useState<string | null>(null);
+  const [soundOn, setSoundOn] = useSoundEnabled();
 
   const handleTargetChange = useCallback(
     async (target: number) => {
@@ -125,6 +127,39 @@ export function Profile() {
           {targetError && (
             <p className="text-[12px] text-danger mt-2">{targetError}</p>
           )}
+        </div>
+
+        {/* Sound effects — opt-in, per-device, visual feedback always stays */}
+        <div className="nb-card-static px-5 py-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider mb-1">
+                Sound effects
+              </div>
+              <div className="text-[13px] text-ink-muted">
+                Soft tick on save
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={soundOn}
+              aria-label="Sound effects"
+              onClick={() => setSoundOn(!soundOn)}
+              className={cn(
+                "nb-pressable nb-focusable relative h-6 w-11 flex-shrink-0 rounded-full",
+                soundOn ? "bg-ink" : "bg-surface-elevated border border-border",
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "absolute top-0.5 h-5 w-5 rounded-full transition-transform duration-150",
+                  soundOn ? "translate-x-[22px] bg-bg" : "translate-x-0.5 bg-ink-faint",
+                )}
+              />
+            </button>
+          </div>
         </div>
 
         {/* Log Out */}

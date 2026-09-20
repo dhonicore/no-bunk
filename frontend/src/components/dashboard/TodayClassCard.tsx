@@ -1,3 +1,4 @@
+import { Check } from "lucide-react";
 import { cn, formatTime } from "../../lib/utils";
 import type { TodayClass } from "../../types";
 
@@ -55,8 +56,11 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
             </div>
           </div>
 
-          {/* Decision message — the focal point */}
-          <div className={cn("text-[14px] font-semibold mb-3", decision.color)}>
+          {/* Decision message — the focal point. A check confirms a
+              saved record for both Present and Absent; the color keeps
+              their meanings distinct. */}
+          <div className={cn("text-[14px] font-semibold mb-3 flex items-center gap-1.5", decision.color)}>
+            {isRecorded && <Check size={15} strokeWidth={2.5} aria-hidden="true" />}
             {decision.text}
           </div>
 
@@ -77,14 +81,14 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
                 <button
                   onClick={() => onRecord(subject.id, "present")}
                   disabled={isRecording}
-                  className="nb-pressable nb-focusable px-4 py-2 text-[12px] font-semibold rounded-lg bg-safe/15 text-safe hover:bg-safe/25 disabled:opacity-40 disabled:pointer-events-none"
+                  className="nb-pressable nb-focusable min-w-20 px-4 py-2 text-center text-[12px] font-semibold rounded-lg bg-safe/15 text-safe hover:bg-safe/25 disabled:opacity-40 disabled:pointer-events-none"
                 >
                   {isRecording ? "..." : "Present"}
                 </button>
                 <button
                   onClick={() => onRecord(subject.id, "absent")}
                   disabled={isRecording}
-                  className="nb-pressable nb-focusable px-4 py-2 text-[12px] font-semibold rounded-lg bg-danger/12 text-danger hover:bg-danger/20 disabled:opacity-40 disabled:pointer-events-none"
+                  className="nb-pressable nb-focusable min-w-20 px-4 py-2 text-center text-[12px] font-semibold rounded-lg bg-danger/12 text-danger hover:bg-danger/20 disabled:opacity-40 disabled:pointer-events-none"
                 >
                   {isRecording ? "..." : "Absent"}
                 </button>

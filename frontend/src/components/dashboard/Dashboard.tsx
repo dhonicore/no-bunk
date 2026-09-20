@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect } from "react";
+import { useState, useCallback, useMemo, useEffect, useRef } from "react";
 import { useAuth } from "../../lib/auth";
 import {
   fetchDashboard,
@@ -9,6 +9,7 @@ import {
   patchUser,
 } from "../../lib/api";
 import { cn } from "../../lib/utils";
+import { useSoundEnabled, playConfirm, primeAudio } from "../../lib/sound";
 import { useCachedQuery, invalidateCache } from "../../lib/useCachedQuery";
 import { Header } from "./Header";
 import { TodayClassCard } from "./TodayClassCard";
@@ -79,6 +80,8 @@ export function Dashboard() {
   const [recordError, setRecordError] = useState<string | null>(null);
   const [pendingTarget, setPendingTarget] = useState<number | null>(null);
   const [savingTarget, setSavingTarget] = useState(false);
+  const [targetError, setTargetError] = useState<string | null>(null);
+  const [soundOn] = useSoundEnabled();
 
   const dash = dashQuery.data;
   const today = todayQuery.data;
@@ -91,15 +94,40 @@ export function Dashboard() {
 
   const userName = user?.name ?? "";
 
-  // Clear pendingTarget once the cache delivers fresh data matching it
+  // Clears the optimistic target once matching data lands. If the data
+  // that arrives belongs to an older selection (overlapping refetches
+  // after rapid taps share one in-flight request), fetch once more per
+  // new target value instead of sticking in "updating" forever. Bounded:
+  // each distinct dash.target allows one heal, and backend state is fixed
+  // after the last PATCH, so this always terminates.
+  const healFor = useRef<number | null>(null);
+  const lastSeenTarget = useRef<number | null>(null);
   useEffect(() => {
-    if (pendingTarget !== null && dash && dash.target === pendingTarget) {
+    if (pendingTarget === null || !dash) return;
+    if (dash.target === pendingTarget) {
       setPendingTarget(null);
+      healFor.current = null;
+      lastSeenTarget.current = null;
+      return;
     }
-  }, [pendingTarget, dash]);
+    if (
+      !savingTarget &&
+      (healFor.current !== pendingTarget || lastSeenTarget.current !== dash.target)
+    ) {
+      healFor.current = pendingTarget;
+      lastSeenTarget.current = dash.target;
+      dashQuery.refetch();
+    }
+  }, [pendingTarget, dash, savingTarget, dashQuery]);
 
   // Authoritative target: pending user choice > backend value > auth value
   const effectiveTarget = pendingTarget ?? dash?.target ?? user?.attendance_target ?? 85;
+
+  // The visible numbers belong to dash.target until the refetch for the
+  // newly selected target lands. While they differ, the forecast is stale:
+  // dim it and say what's happening instead of presenting old numbers
+  // as though they belong to the new target.
+  const forecastStale = !!dash && dash.target !== effectiveTarget;
 
   // Single memo keyed on the effective target — previously this was
   // computed twice per render (once with dash.target, once with the
@@ -115,12 +143,15 @@ export function Dashboard() {
     async (target: number) => {
       if (!dash || target === effectiveTarget || savingTarget) return;
       const previousTarget = effectiveTarget;
+      if (soundOn) primeAudio();
       setPendingTarget(target);
       setSavingTarget(true);
+      setTargetError(null);
 
       try {
         await patchUser({ attendance_target: target });
         setAttendanceTarget(target);
+        if (soundOn) playConfirm();
         // Invalidate all caches that depend on attendance_target
         invalidateCache("dashboard");
         invalidateCache("today-forecast");
@@ -134,21 +165,24 @@ export function Dashboard() {
       } catch {
         setPendingTarget(null);
         setAttendanceTarget(previousTarget);
+        setTargetError("Failed to save target. Please try again.");
       } finally {
         setSavingTarget(false);
       }
     },
-    [dash, effectiveTarget, savingTarget, setAttendanceTarget, dashQuery, todayQuery, semesterQuery, upcomingQuery],
+    [dash, effectiveTarget, savingTarget, soundOn, setAttendanceTarget, dashQuery, todayQuery, semesterQuery, upcomingQuery],
   );
 
   const handleRecord = useCallback(
     async (subjectId: string, status: "present" | "absent") => {
       if (!today) return;
+      if (soundOn) primeAudio();
       setRecordingId(subjectId);
       setRecordError(null);
 
       try {
         await recordAttendance(subjectId, today.date, status);
+        if (soundOn) playConfirm();
         invalidateCache("dashboard");
         invalidateCache("today-forecast");
         dashQuery.refetch();
@@ -160,7 +194,7 @@ export function Dashboard() {
         setRecordingId(null);
       }
     },
-    [today, dashQuery, todayQuery],
+    [today, soundOn, dashQuery, todayQuery],
   );
 
   if (loading && !dash) {
@@ -235,7 +269,7 @@ export function Dashboard() {
       {/* Attendance overview */}
       <section className="px-5 mb-5">
         <div className="nb-card-static px-5 py-4">
-          <div className="mb-3">
+          <div className={cn("mb-3 transition-opacity duration-200", forecastStale && "opacity-60")}>
             <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider mb-1">
               Overall attendance
             </div>
@@ -249,8 +283,16 @@ export function Dashboard() {
 
           {/* Target selector */}
           <div className="mb-3">
-            <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider mb-2">
-              Target
+            <div className="flex items-center justify-between mb-2">
+              <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider">
+                Target
+              </div>
+              {forecastStale && (
+                <span role="status" className="nb-fade flex items-center gap-1.5 text-[11px] font-medium text-ink-faint">
+                  <span className="h-1.5 w-1.5 rounded-full bg-ink-muted animate-pulse" />
+                  Updating forecast…
+                </span>
+              )}
             </div>
             <div className="flex gap-2">
               {TARGETS.map((t) => (
@@ -271,10 +313,15 @@ export function Dashboard() {
                 </button>
               ))}
             </div>
+            {targetError && (
+              <p role="alert" className="nb-fade text-[12px] font-medium text-danger mt-2">
+                {targetError}
+              </p>
+            )}
           </div>
 
           {/* Stats */}
-          <div className="flex items-center justify-between text-[13px] pt-3 border-t border-border-soft">
+          <div className={cn("flex items-center justify-between text-[13px] pt-3 border-t border-border-soft transition-opacity duration-200", forecastStale && "opacity-60")}>
             <span className="text-ink-muted">
               {dash.totalPresent}/{dash.totalConducted} attended
             </span>
@@ -329,7 +376,11 @@ export function Dashboard() {
       </section>
 
       {/* All subjects */}
-      <SubjectsOverview subjects={semesterSubjects} />
+      <SubjectsOverview
+        subjects={semesterSubjects}
+        updating={forecastStale}
+        forecastKey={dash.target}
+      />
 
       {/* Upcoming */}
       <UpcomingSchedule days={upcoming?.days ?? null} />

@@ -3,9 +3,15 @@ import { cn } from "../../lib/utils";
 
 interface SubjectsOverviewProps {
   subjects: SubjectForecast[];
+  /** True while the shown numbers belong to a previous target. Dims the
+      list so stale values aren't read as the new forecast. */
+  updating?: boolean;
+  /** Backend-confirmed target these numbers were computed for. Changing
+      it replays the entrance fade on the fresh forecast. */
+  forecastKey?: string | number;
 }
 
-export function SubjectsOverview({ subjects }: SubjectsOverviewProps) {
+export function SubjectsOverview({ subjects, updating = false, forecastKey = "base" }: SubjectsOverviewProps) {
   if (subjects.length === 0) return null;
 
   return (
@@ -15,7 +21,13 @@ export function SubjectsOverview({ subjects }: SubjectsOverviewProps) {
       <h2 className="text-[13px] font-semibold text-ink-muted mb-3 px-0.5">
         All subjects
       </h2>
-      <div className="flex flex-col gap-1.5">
+      <div
+        key={forecastKey}
+        className={cn(
+          "flex flex-col gap-1.5 nb-fade transition-opacity duration-200",
+          updating && "opacity-60",
+        )}
+      >
         {subjects.map((s) => {
           const noData = !s.has_data;
           return (

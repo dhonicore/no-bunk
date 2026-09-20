@@ -14,7 +14,11 @@ import {
   recordAttendance,
   patchUser,
 } from '../lib/api';
+import { useSoundEnabled, playConfirm, primeAudio } from '../lib/sound';
 import { invalidateCache } from '../lib/useCachedQuery';
+
+// NB: vi.clearAllMocks() does not reset mockReturnValue overrides, so the
+// sound default is re-established explicitly in beforeEach below.
 
 vi.mock('../lib/api', () => ({
   fetchDashboard: vi.fn(),
@@ -24,6 +28,12 @@ vi.mock('../lib/api', () => ({
   fetchWeekTimetable: vi.fn(),
   recordAttendance: vi.fn(),
   patchUser: vi.fn(),
+}));
+
+vi.mock('../lib/sound', () => ({
+  useSoundEnabled: vi.fn(() => [false, vi.fn()]),
+  playConfirm: vi.fn(),
+  primeAudio: vi.fn(),
 }));
 
 vi.mock('../lib/supabase', () => ({
@@ -131,13 +141,51 @@ const TODAY_FIXTURE = {
   ],
 };
 
+const SEMESTER_FIXTURE = {
+  subjects: [
+    {
+      subject_id: 's1',
+      name: 'Algebra',
+      is_lab: false,
+      present: 8,
+      conducted: 12,
+      current_percentage: 66.7,
+      status: 'danger',
+      has_data: true,
+      remaining_classes: 30,
+      max_future_absences: 0,
+      required_remaining_attendance: 25,
+      attainable: true,
+      best_final_percentage: 90,
+      worst_final_percentage: 19,
+      final_percentage_if_using_budget: 75,
+      can_bunk_today: false,
+      after_skip_percentage: 61.5,
+      next_class: null,
+    },
+  ],
+};
+
 function mockDashboardApi() {
   vi.mocked(fetchDashboard).mockResolvedValue(DASH_FIXTURE as never);
   vi.mocked(fetchTodayForecast).mockResolvedValue(TODAY_FIXTURE as never);
-  vi.mocked(fetchSemesterForecast).mockResolvedValue({ subjects: [] } as never);
+  vi.mocked(fetchSemesterForecast).mockResolvedValue(SEMESTER_FIXTURE as never);
   vi.mocked(fetchUpcomingForecast).mockResolvedValue({ days: [] } as never);
   vi.mocked(recordAttendance).mockResolvedValue(undefined);
   vi.mocked(patchUser).mockResolvedValue(undefined);
+}
+
+/** Today forecast that flips to recorded-present after the first fetch. */
+function mockTodayFlipToPresent() {
+  let todayCalls = 0;
+  vi.mocked(fetchTodayForecast).mockImplementation(async () => {
+    todayCalls += 1;
+    if (todayCalls === 1) return TODAY_FIXTURE as never;
+    return {
+      ...TODAY_FIXTURE,
+      classes: [{ ...TODAY_FIXTURE.classes[0], recorded_status: 'present' }],
+    } as never;
+  });
 }
 
 function renderWithAuth(ui: React.ReactElement) {
@@ -146,6 +194,7 @@ function renderWithAuth(ui: React.ReactElement) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(useSoundEnabled).mockReturnValue([false, vi.fn()]);
   mockFetchMe();
   for (const key of [
     'dashboard',
@@ -203,6 +252,168 @@ describe('interaction feedback', () => {
         "Couldn't save attendance. Try again.",
       ),
     );
+    // Failed saves stay silent and leave the unrecorded state untouched.
+    expect(vi.mocked(playConfirm)).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Present' })).toBeInTheDocument();
+  });
+
+  it('target change shows updating state until the fresh forecast lands', async () => {
+    let resolvePatch!: (v: void) => void;
+    vi.mocked(patchUser).mockImplementation(
+      () => new Promise<void>((resolve) => { resolvePatch = resolve; }),
+    );
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '75%' }));
+
+    // Stale phase: new highlight, old numbers, explicit updating state.
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '75%' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    );
+    expect(await screen.findByText('Updating forecast…')).toBeInTheDocument();
+    expect(document.querySelector('.opacity-60')).not.toBeNull();
+
+    // Fresh data for the new target lands: indicator clears, numbers update.
+    vi.mocked(fetchDashboard).mockResolvedValue({
+      ...DASH_FIXTURE,
+      target: 75,
+      overallPercentage: 77,
+    } as never);
+    resolvePatch();
+
+    await waitFor(() =>
+      expect(screen.queryByText('Updating forecast…')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText('77')).toBeInTheDocument();
+    expect(document.querySelector('.opacity-60')).toBeNull();
+  });
+
+  it('recovers when an older forecast response lands after rapid target changes', async () => {
+    // Reproduces overlapping refetches: the first refetch is still in
+    // flight when the second tap's refetch piggybacks it, so the older
+    // (75) response lands after the newer (80) selection.
+    let resolveGet1!: (v: unknown) => void;
+    let dashCalls = 0;
+    vi.mocked(fetchDashboard).mockImplementation(async () => {
+      dashCalls += 1;
+      if (dashCalls === 1) return DASH_FIXTURE as never;
+      if (dashCalls === 2) return new Promise((resolve) => { resolveGet1 = resolve as (v: unknown) => void; }) as never;
+      return { ...DASH_FIXTURE, target: 80, overallPercentage: 82 } as never;
+    });
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '75%' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '75%' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    );
+
+    // Second tap while the first refetch is still in flight.
+    fireEvent.click(screen.getByRole('button', { name: '80%' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '80%' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    );
+
+    // Older response wins the race: 75-data arrives after selecting 80.
+    resolveGet1({ ...DASH_FIXTURE, target: 75, overallPercentage: 77 });
+
+    // Must converge on the latest selection, not stick on "updating".
+    await waitFor(() =>
+      expect(screen.queryByText('Updating forecast…')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText('82')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '80%' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    // Bounded: fetch count stabilizes after convergence — no storm.
+    // (The exact count depends on scheduler interleaving: overlapping
+    // refetches share one in-flight request, and the heal fires at most
+    // once per distinct stale target, so this settles quickly.)
+    await waitFor(() =>
+      expect(vi.mocked(fetchDashboard).mock.calls.length).toBeGreaterThan(0),
+    );
+    const settled = vi.mocked(fetchDashboard).mock.calls.length;
+    await new Promise((r) => setTimeout(r, 100));
+    expect(vi.mocked(fetchDashboard).mock.calls.length).toBe(settled);
+  });
+
+  it('target failure shows an error and reverts the highlight', async () => {
+    vi.mocked(patchUser).mockRejectedValueOnce(new Error('offline'));
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '75%' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Failed to save target. Please try again.',
+      ),
+    );
+    expect(screen.getByRole('button', { name: '85%' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.queryByText('Updating forecast…')).not.toBeInTheDocument();
+  });
+
+  it('saved attendance shows a checkmark confirmation', async () => {
+    mockTodayFlipToPresent();
+    const { container } = renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present' }));
+
+    await waitFor(() =>
+      expect(screen.getByText('Present today')).toBeInTheDocument(),
+    );
+    expect(container.querySelector('svg')).not.toBeNull();
+  });
+
+  it('plays a confirmation sound on save when enabled', async () => {
+    vi.mocked(useSoundEnabled).mockReturnValue([true, vi.fn()]);
+    mockTodayFlipToPresent();
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present' }));
+
+    // Primed synchronously in the gesture so the tick is audible later.
+    expect(vi.mocked(primeAudio)).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
+    expect(vi.mocked(playConfirm)).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays silent when sound is off', async () => {
+    mockTodayFlipToPresent();
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present' }));
+
+    await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
+    expect(vi.mocked(playConfirm)).not.toHaveBeenCalled();
+    expect(vi.mocked(primeAudio)).not.toHaveBeenCalled();
+  });
+
+  it('plays a confirmation sound when the target save succeeds and sound is on', async () => {
+    vi.mocked(useSoundEnabled).mockReturnValue([true, vi.fn()]);
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '75%' }));
+
+    await waitFor(() => expect(vi.mocked(playConfirm)).toHaveBeenCalledTimes(1));
   });
 
   it('profile highlights the new target immediately, before the save resolves', async () => {
