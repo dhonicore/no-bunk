@@ -3,9 +3,11 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Timetable } from '../pages/Timetable';
 import { UpcomingSchedule } from '../components/dashboard/UpcomingSchedule';
+import { SubjectsOverview } from '../components/dashboard/SubjectsOverview';
 import { fetchWeekTimetable } from '../lib/api';
 import { invalidateCache } from '../lib/useCachedQuery';
-import type { WeekTimetableResponse, TodayForecastResponse } from '../types';
+import { formatTime } from '../lib/utils';
+import type { WeekTimetableResponse, TodayForecastResponse, SubjectForecast } from '../types';
 
 vi.mock('../lib/api', () => ({
   fetchWeekTimetable: vi.fn(),
@@ -18,8 +20,9 @@ function weekDay(
   dow: number,
   name: string,
   classes: WeekTimetableResponse['days'][number]['classes'],
+  overrides: Partial<Pick<WeekTimetableResponse['days'][number], 'is_holiday' | 'is_override' | 'effective_day'>> = {},
 ): WeekTimetableResponse['days'][number] {
-  return { day_of_week: dow, day_name: name, classes };
+  return { day_of_week: dow, day_name: name, is_holiday: false, is_override: false, effective_day: null, classes, ...overrides };
 }
 
 function cls(
@@ -145,6 +148,26 @@ describe('Timetable page (weekly only)', () => {
     await waitFor(() => expect(screen.getByText('Monday')).toBeInTheDocument());
     expect(container.querySelector('input[type="date"]')).toBeNull();
   });
+
+  it('shows holiday message for a holiday with no classes', async () => {
+    const payload = weekPayload('A2');
+    payload.days[0] = weekDay(0, 'Monday', [], { is_holiday: true });
+    mockedWeek.mockResolvedValue(payload);
+    renderWithRouter(<Timetable />);
+
+    await waitFor(() => expect(screen.getByText('Monday')).toBeInTheDocument());
+    const mondayCard = screen.getByText('Monday').closest('div')?.parentElement;
+    expect(mondayCard && within(mondayCard).getByText('Holiday — no attendance classes.')).toBeInTheDocument();
+  });
+
+  it('shows generic no-classes message for a non-holiday empty day', async () => {
+    mockedWeek.mockResolvedValue(weekPayload('A2'));
+    renderWithRouter(<Timetable />);
+
+    await waitFor(() => expect(screen.getByText('Sunday')).toBeInTheDocument());
+    const sundayCard = screen.getByText('Sunday').closest('div')?.parentElement;
+    expect(sundayCard && within(sundayCard).getByText('No attendance classes.')).toBeInTheDocument();
+  });
 });
 
 describe('UpcomingSchedule (date-resolved)', () => {
@@ -202,5 +225,121 @@ describe('UpcomingSchedule (date-resolved)', () => {
 
     expect(screen.getAllByText('DDCO').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Lab').length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('SubjectsOverview forecast label', () => {
+  function makeSubject(overrides: Partial<SubjectForecast>): SubjectForecast {
+    return {
+      subject_id: 'ddco',
+      name: 'DDCO',
+      is_lab: false,
+      present: 10,
+      conducted: 20,
+      current_percentage: 50,
+      status: 'danger',
+      has_data: true,
+      remaining_classes: 42,
+      max_future_absences: 0,
+      required_remaining_attendance: 37,
+      attainable: true,
+      best_final_percentage: 80,
+      worst_final_percentage: 23.8,
+      final_percentage_if_using_budget: 75,
+      can_bunk_today: false,
+      after_skip_percentage: 47.6,
+      next_class: null,
+      ...overrides,
+    };
+  }
+
+  it('shows "remaining semester classes" in the danger-attainable label', () => {
+    render(<SubjectsOverview subjects={[makeSubject({})]} />);
+    expect(screen.getByText(/Attend 37 of 42 remaining semester classes/)).toBeInTheDocument();
+  });
+
+  it('does not show "remaining semester classes" when subject is safe', () => {
+    render(<SubjectsOverview subjects={[makeSubject({ status: 'safe', max_future_absences: 5 })]} />);
+    expect(screen.getByText('Can miss 5 more')).toBeInTheDocument();
+    expect(screen.queryByText(/remaining semester classes/)).not.toBeInTheDocument();
+  });
+
+  it('shows "Target out of reach" when attainable is false', () => {
+    render(<SubjectsOverview subjects={[makeSubject({ attainable: false })]} />);
+    expect(screen.getByText('Target out of reach')).toBeInTheDocument();
+    expect(screen.queryByText(/remaining semester classes/)).not.toBeInTheDocument();
+  });
+});
+
+describe('formatTime', () => {
+  it('formats midnight as "12 AM"', () => {
+    expect(formatTime('00:00:00')).toBe('12 AM');
+  });
+
+  it('formats midnight with minutes as "12:30 AM"', () => {
+    expect(formatTime('00:30:00')).toBe('12:30 AM');
+  });
+
+  it('formats morning times', () => {
+    expect(formatTime('08:00:00')).toBe('8 AM');
+    expect(formatTime('10:20:00')).toBe('10:20 AM');
+  });
+
+  it('formats noon as "12 PM"', () => {
+    expect(formatTime('12:00:00')).toBe('12 PM');
+  });
+
+  it('formats afternoon and evening times', () => {
+    expect(formatTime('13:00:00')).toBe('1 PM');
+    expect(formatTime('14:30:00')).toBe('2:30 PM');
+    expect(formatTime('23:59:00')).toBe('11:59 PM');
+  });
+
+  it('handles input without seconds', () => {
+    expect(formatTime('08:00')).toBe('8 AM');
+    expect(formatTime('10:20')).toBe('10:20 AM');
+  });
+
+  it('returns empty string for empty or null input', () => {
+    expect(formatTime('')).toBe('');
+    expect(formatTime(null as unknown as string)).toBe('');
+  });
+
+  it('returns raw string for non-numeric input', () => {
+    expect(formatTime('abc')).toBe('abc');
+  });
+
+  it('returns raw string for invalid hour range', () => {
+    expect(formatTime('25:00:00')).toBe('25:00:00');
+    expect(formatTime('-1:00:00')).toBe('-1:00:00');
+  });
+});
+
+describe('Timetable batch labels', () => {
+  it('shows "All batches" for theory classes', async () => {
+    mockedWeek.mockResolvedValue(weekPayload('A2'));
+    renderWithRouter(<Timetable />);
+
+    await waitFor(() => expect(screen.getByText('Monday')).toBeInTheDocument());
+    const allBatches = screen.getAllByText(/All batches/);
+    expect(allBatches.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('shows batch-specific label for lab classes', async () => {
+    mockedWeek.mockResolvedValue(weekPayload('A2'));
+    renderWithRouter(<Timetable />);
+
+    await waitFor(() => expect(screen.getByText('DSA Lab')).toBeInTheDocument());
+    const batchLabels = screen.getAllByText(/Batch A2/);
+    expect(batchLabels.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('shows room and batch on separate line from subject name', async () => {
+    mockedWeek.mockResolvedValue(weekPayload('A2'));
+    renderWithRouter(<Timetable />);
+
+    await waitFor(() => expect(screen.getByText('Monday')).toBeInTheDocument());
+    expect(screen.getAllByText('Room 301 · All batches').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Room 301 · Batch A2').length).toBeGreaterThanOrEqual(1);
   });
 });

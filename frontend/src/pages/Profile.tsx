@@ -54,11 +54,11 @@ export function Profile() {
 
   return (
     <div className="px-5 pt-6">
-      <h1 className="text-[28px] font-bold tracking-[-0.02em] leading-tight text-ink mb-6">
+      <h1 className="text-[28px] font-bold tracking-[-0.02em] leading-tight text-ink mb-5">
         Profile
       </h1>
 
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-2.5">
         {/* Name */}
         <div className="nb-card-static px-5 py-4">
           <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider mb-1">
@@ -105,7 +105,7 @@ export function Profile() {
                   "flex-1 py-2.5 text-[13px] font-semibold rounded-lg transition-all duration-150",
                   user.attendance_target === t
                     ? "bg-ink text-bg"
-                    : "bg-surface-elevated text-ink-faint hover:text-ink",
+                    : "bg-surface-elevated text-ink-faint border border-border hover:text-ink hover:border-ink-muted",
                   savingTarget && "opacity-50 pointer-events-none",
                 )}
               >

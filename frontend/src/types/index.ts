@@ -172,6 +172,9 @@ export interface TodayForecastResponse {
 export interface WeekTimetableDay {
   day_of_week: number;
   day_name: string;
+  is_holiday: boolean;
+  is_override: boolean;
+  effective_day: string | null;
   classes: Array<{
     subject_id: string;
     subject_name: string;

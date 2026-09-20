@@ -1,4 +1,5 @@
 import type { TodayForecastResponse } from "../../types";
+import { formatTime } from "../../lib/utils";
 
 function capitalize(s: string): string {
   return s.length > 0 ? s[0].toUpperCase() + s.slice(1) : s;
@@ -40,7 +41,7 @@ interface UpcomingScheduleProps {
 
 export function UpcomingSchedule({ days }: UpcomingScheduleProps) {
   return (
-    <section className="px-5 mb-6">
+    <section className="px-5 mb-5">
       <h2 className="text-[13px] font-semibold text-ink-muted mb-3 px-0.5">
         Upcoming
       </h2>
@@ -78,8 +79,8 @@ export function UpcomingSchedule({ days }: UpcomingScheduleProps) {
                           </span>
                         )}
                       </span>
-                      <span className="text-[11px] text-ink-faint flex-shrink-0">
-                        {c.start_time}–{c.end_time}
+                      <span className="text-[11px] text-ink-faint flex-shrink-0 tabular-nums">
+                        {formatTime(c.start_time)}–{formatTime(c.end_time)}
                       </span>
                     </div>
                   ))}

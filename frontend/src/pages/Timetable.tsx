@@ -1,5 +1,6 @@
 import { useCachedQuery } from "../lib/useCachedQuery";
 import { fetchWeekTimetable } from "../lib/api";
+import { formatTime } from "../lib/utils";
 
 const fetcherWeekTimetable = () => fetchWeekTimetable();
 
@@ -47,31 +48,36 @@ export function Timetable() {
                 </div>
                 {day.classes.length === 0 ? (
                   <p className="text-[12px] text-ink-faint">
-                    No attendance classes.
+                    {day.is_holiday
+                      ? "Holiday — no attendance classes."
+                      : "No attendance classes."}
                   </p>
                 ) : (
-                  <div className="flex flex-col">
+                  <div className="flex flex-col gap-0.5">
                     {day.classes.map((c) => (
                       <div
                         key={`${c.subject_id}-${c.start_time}`}
-                        className="flex items-center justify-between gap-3 py-1"
+                        className="flex items-start justify-between gap-2 py-0.5"
                       >
-                        <div className="min-w-0">
-                          <span className="text-[13px] font-medium text-ink block truncate">
+                        <div className="min-w-0 flex-1">
+                          <span className="text-[13px] font-medium text-ink leading-tight">
                             {c.subject_name}
                             {c.is_lab && (
-                              <span className="ml-1.5 text-[10px] text-ink-faint font-medium">
+                              <span className="ml-1 text-[10px] text-ink-faint font-medium">
                                 Lab
                               </span>
                             )}
                           </span>
-                          <span className="text-[11px] text-ink-faint">
-                            {c.room ? `${c.room} · ` : ""}
-                            {c.batch ? `Batch ${c.batch}` : "All batches"}
-                          </span>
+                          {(c.room || c.batch) && (
+                            <span className="text-[11px] text-ink-faint block leading-tight">
+                              {[c.room, c.batch ? `Batch ${c.batch}` : "All batches"]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
+                          )}
                         </div>
-                        <span className="text-[12px] text-ink-muted flex-shrink-0">
-                          {c.start_time}–{c.end_time}
+                        <span className="text-[12px] text-ink-muted flex-shrink-0 tabular-nums leading-tight mt-px">
+                          {formatTime(c.start_time)}–{formatTime(c.end_time)}
                         </span>
                       </div>
                     ))}

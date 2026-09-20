@@ -1,4 +1,4 @@
-import { cn } from "../../lib/utils";
+import { cn, formatTime } from "../../lib/utils";
 import type { TodayClass } from "../../types";
 
 interface TodayClassCardProps {
@@ -50,7 +50,7 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
                 {subject.name}
               </h3>
               <div className="text-[12px] text-ink-faint mt-0.5">
-                {time} — {endTime}
+                {formatTime(time)} — {formatTime(endTime)}
               </div>
             </div>
           </div>

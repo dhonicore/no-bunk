@@ -206,22 +206,22 @@ export function Dashboard() {
       />
 
       {/* Attendance overview */}
-      <section className="px-5 mb-6">
-        <div className="nb-card-static px-5 py-5">
-          <div className="mb-4">
+      <section className="px-5 mb-5">
+        <div className="nb-card-static px-5 py-4">
+          <div className="mb-3">
             <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider mb-1">
               Overall attendance
             </div>
             <div className="flex items-baseline gap-1">
-              <span className="text-[48px] font-bold tracking-[-0.03em] leading-none text-ink">
+              <span className="text-[44px] font-bold tracking-[-0.03em] leading-none text-ink">
                 {dash.overallPercentage}
               </span>
-              <span className="text-[28px] font-semibold text-ink-muted">%</span>
+              <span className="text-[24px] font-semibold text-ink-muted">%</span>
             </div>
           </div>
 
           {/* Target selector */}
-          <div className="mb-4">
+          <div className="mb-3">
             <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider mb-2">
               Target
             </div>
@@ -246,13 +246,13 @@ export function Dashboard() {
           </div>
 
           {/* Stats */}
-          <div className="flex items-center justify-between text-[13px]">
+          <div className="flex items-center justify-between text-[13px] pt-3 border-t border-border-soft">
             <span className="text-ink-muted">
               {dash.totalPresent}/{dash.totalConducted} attended
             </span>
             {semesterSubjects.length > 0 && (
               <span className="text-ink-faint">
-                {semesterSubjects.reduce((a, s) => a + s.remaining_classes, 0)} classes remaining this semester
+                {semesterSubjects.reduce((a, s) => a + s.remaining_classes, 0)} remaining this semester
               </span>
             )}
           </div>
@@ -260,13 +260,13 @@ export function Dashboard() {
       </section>
 
       {/* Today */}
-      <section className="px-5 mb-6">
+      <section className="px-5 mb-5">
         <h2 className="text-[13px] font-semibold text-ink-muted mb-3 px-0.5">
           Today
         </h2>
 
         {showAsHoliday ? (
-          <div className="nb-card-static px-5 py-8 text-center">
+          <div className="nb-card-static px-5 py-6 text-center">
             <p className="text-[15px] font-semibold text-ink mb-1">
               {today.is_blackout
                 ? (today.blackout_title ?? "No classes today.")
@@ -275,12 +275,12 @@ export function Dashboard() {
             <p className="text-[13px] text-ink-faint">No classes scheduled.</p>
           </div>
         ) : displayTodayClasses.length === 0 ? (
-          <div className="nb-card-static px-5 py-8 text-center">
+          <div className="nb-card-static px-5 py-6 text-center">
             <p className="text-[15px] font-semibold text-ink mb-1">No classes today.</p>
             <p className="text-[13px] text-ink-faint">Enjoy your day off.</p>
           </div>
         ) : (
-          <div className="flex flex-col gap-2.5">
+          <div className="flex flex-col gap-2">
             {displayTodayClasses.map((classItem, index) => (
               <TodayClassCard
                 key={classItem.id}
