@@ -77,14 +77,16 @@ export function Dashboard() {
 
   const [recordingId, setRecordingId] = useState<string | null>(null);
   const [pendingTarget, setPendingTarget] = useState<number | null>(null);
+  const [savingTarget, setSavingTarget] = useState(false);
 
   const dash = dashQuery.data;
   const today = todayQuery.data;
   const semester = semesterQuery.data;
   const upcoming = upcomingQuery.data;
 
-  const loading = dashQuery.loading || todayQuery.loading || semesterQuery.loading;
-  const error = dashQuery.error || todayQuery.error || semesterQuery.error;
+  // Only block on dashboard + today-forecast. Semester breakdown loads progressively.
+  const loading = dashQuery.loading || todayQuery.loading;
+  const error = dashQuery.error || todayQuery.error;
 
   const userName = user?.name ?? "";
 
@@ -108,8 +110,10 @@ export function Dashboard() {
 
   const handleTargetChange = useCallback(
     async (target: number) => {
-      if (!dash || target === effectiveTarget) return;
+      if (!dash || target === effectiveTarget || savingTarget) return;
+      const previousTarget = effectiveTarget;
       setPendingTarget(target);
+      setSavingTarget(true);
 
       try {
         await patchUser({ attendance_target: target });
@@ -119,15 +123,19 @@ export function Dashboard() {
         invalidateCache("today-forecast");
         invalidateCache("semester-forecast");
         invalidateCache("upcoming-forecast");
+        invalidateCache("user-profile");
         dashQuery.refetch();
         todayQuery.refetch();
         semesterQuery.refetch();
         upcomingQuery.refetch();
       } catch {
         setPendingTarget(null);
+        setAttendanceTarget(previousTarget);
+      } finally {
+        setSavingTarget(false);
       }
     },
-    [dash, effectiveTarget, setAttendanceTarget, dashQuery, todayQuery, semesterQuery, upcomingQuery],
+    [dash, effectiveTarget, savingTarget, setAttendanceTarget, dashQuery, todayQuery, semesterQuery, upcomingQuery],
   );
 
   const handleRecord = useCallback(
@@ -181,7 +189,7 @@ export function Dashboard() {
     );
   }
 
-  if (!dash || !today || !semester) return null;
+  if (!dash || !today) return null;
 
   const displayTodayClasses = todayClasses.length > 0
     ? joinTodayClasses(today, dash.subjects, effectiveTarget)
@@ -222,11 +230,13 @@ export function Dashboard() {
                 <button
                   key={t}
                   onClick={() => handleTargetChange(t)}
+                  disabled={savingTarget}
                   className={cn(
                     "flex-1 py-2 text-[13px] font-semibold rounded-lg transition-all duration-150",
                     effectiveTarget === t
                       ? "bg-ink text-bg"
-                      : "bg-surface-elevated text-ink-faint hover:text-ink"
+                      : "bg-surface-elevated text-ink-faint hover:text-ink",
+                    savingTarget && effectiveTarget !== t && "opacity-50 pointer-events-none",
                   )}
                 >
                   {t}%
@@ -240,9 +250,11 @@ export function Dashboard() {
             <span className="text-ink-muted">
               {dash.totalPresent}/{dash.totalConducted} attended
             </span>
-            <span className="text-ink-faint">
-              {semesterSubjects.reduce((a, s) => a + s.remaining_classes, 0)} classes remaining this semester
-            </span>
+            {semesterSubjects.length > 0 && (
+              <span className="text-ink-faint">
+                {semesterSubjects.reduce((a, s) => a + s.remaining_classes, 0)} classes remaining this semester
+              </span>
+            )}
           </div>
         </div>
       </section>

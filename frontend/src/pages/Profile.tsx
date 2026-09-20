@@ -1,50 +1,36 @@
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback } from "react";
 import { useAuth } from "../lib/auth";
-import { fetchUserProfile, patchUser, type UserProfileData } from "../lib/api";
+import { patchUser } from "../lib/api";
 import { cn } from "../lib/utils";
-import { useCachedQuery, invalidateCache } from "../lib/useCachedQuery";
+import { invalidateCache } from "../lib/useCachedQuery";
 
 const TARGETS = [75, 80, 85] as const;
 
-const fetcherProfile = () => fetchUserProfile();
-
 export function Profile() {
   const { user, logout, setAttendanceTarget } = useAuth();
-  const { data: apiProfile, loading, refetch } = useCachedQuery("user-profile", fetcherProfile);
   const [loggingOut, setLoggingOut] = useState(false);
   const [savingTarget, setSavingTarget] = useState(false);
-
-  const fallbackProfile = useMemo(() => user ? {
-    name: user.name,
-    email: user.email,
-    section: "",
-    batch: "",
-    attendance_target: user.attendance_target,
-  } : null, [user]);
-
-  const effectiveProfile: UserProfileData | null = apiProfile ?? fallbackProfile;
+  const [targetError, setTargetError] = useState<string | null>(null);
 
   const handleTargetChange = useCallback(
     async (target: number) => {
-      if (!effectiveProfile || savingTarget || effectiveProfile.attendance_target === target) return;
+      if (!user || savingTarget || user.attendance_target === target) return;
       setSavingTarget(true);
+      setTargetError(null);
       try {
         await patchUser({ attendance_target: target });
         setAttendanceTarget(target);
-        // Invalidate all target-dependent caches
         invalidateCache("dashboard");
         invalidateCache("today-forecast");
         invalidateCache("semester-forecast");
         invalidateCache("upcoming-forecast");
-        invalidateCache("user-profile");
-        refetch();
       } catch {
-        // ignore
+        setTargetError("Failed to save target. Please try again.");
       } finally {
         setSavingTarget(false);
       }
     },
-    [effectiveProfile, savingTarget, setAttendanceTarget, refetch],
+    [user, savingTarget, setAttendanceTarget],
   );
 
   const handleLogout = async () => {
@@ -56,7 +42,7 @@ export function Profile() {
     }
   };
 
-  if (loading && !effectiveProfile) {
+  if (!user) {
     return (
       <div className="px-5 pt-8 text-center">
         <div className="text-[14px] font-medium text-ink-faint animate-pulse">
@@ -65,8 +51,6 @@ export function Profile() {
       </div>
     );
   }
-
-  if (!effectiveProfile) return null;
 
   return (
     <div className="px-5 pt-6">
@@ -81,7 +65,7 @@ export function Profile() {
             Name
           </div>
           <div className="text-[15px] font-semibold text-ink">
-            {effectiveProfile.name || "Not set"}
+            {user.name || "Not set"}
           </div>
         </div>
 
@@ -91,7 +75,7 @@ export function Profile() {
             Email
           </div>
           <div className="text-[15px] font-semibold text-ink">
-            {effectiveProfile.email || "Not set"}
+            {user.email || "Not set"}
           </div>
         </div>
 
@@ -101,8 +85,8 @@ export function Profile() {
             Section & Batch
           </div>
           <div className="text-[15px] font-semibold text-ink">
-            {effectiveProfile.section}
-            {effectiveProfile.batch ? `-${effectiveProfile.batch}` : ""}
+            {user.section}
+            {user.batch ? `-${user.batch}` : ""}
           </div>
         </div>
 
@@ -119,7 +103,7 @@ export function Profile() {
                 disabled={savingTarget}
                 className={cn(
                   "flex-1 py-2.5 text-[13px] font-semibold rounded-lg transition-all duration-150",
-                  effectiveProfile.attendance_target === t
+                  user.attendance_target === t
                     ? "bg-ink text-bg"
                     : "bg-surface-elevated text-ink-faint hover:text-ink",
                   savingTarget && "opacity-50 pointer-events-none",
@@ -129,6 +113,9 @@ export function Profile() {
               </button>
             ))}
           </div>
+          {targetError && (
+            <p className="text-[12px] text-danger mt-2">{targetError}</p>
+          )}
         </div>
 
         {/* Log Out */}

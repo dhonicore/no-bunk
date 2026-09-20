@@ -644,8 +644,12 @@ def test_api_timetable_week_and_today():
         assert len(days) == 7
         monday = next(d for d in days if d["day_of_week"] == 0)
         names = {c["subject_name"] for c in monday["classes"]}
-        # A2 Monday: Math, OS + DSA Lab (batch-resolved, one session).
-        assert names == {"Math", "OS", "DSA Lab"}, names
+        # Sep 14 is a holiday → no classes (weekly fix now passes holidays).
+        assert monday["is_holiday"] is True, f"Monday Sep 14 should be holiday"
+        assert names == set(), f"Holiday Monday should have no classes, got {names}"
+        tuesday = next(d for d in days if d["day_of_week"] == 1)
+        tue_names = {c["subject_name"] for c in tuesday["classes"]}
+        assert len(tue_names) > 0, f"Normal Tuesday should have classes"
         sunday = next(d for d in days if d["day_of_week"] == 6)
         assert sunday["classes"] == []
 
@@ -653,7 +657,7 @@ def test_api_timetable_week_and_today():
         assert today.status_code == 200, today.text
         assert today.json()["is_override"] is True
         assert today.json()["effective_day"] == "wednesday"
-        print("  OK  API week (7 days, batch labs) + today override metadata")
+        print("  OK  API week (7 days, holiday + batch labs) + today override metadata")
     finally:
         try:
             next(gen)

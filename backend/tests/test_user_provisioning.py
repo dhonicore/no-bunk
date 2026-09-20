@@ -127,7 +127,7 @@ class _FakeDB:
 
 
 def _seed_semester(store):
-    store["semester_config"] = [{"id": SEMESTER_ID, "name": "3rd Semester ISE"}]
+    store["semester_config"] = [{"id": SEMESTER_ID, "name": "3rd Semester ISE", "start_date": "2026-09-08", "end_date": "2026-12-31"}]
 
 
 def _client_for(user_id, fake_db):
@@ -598,3 +598,158 @@ def test_validate_user_provisions():
     assert user["email"] == "a@x.y"
     assert len(fake_db.store["users"]) == 1
     print("  OK  _validate_user provisions instead of 404")
+
+
+# ─── Attendance Target Synchronization Tests ──────────────────
+
+
+def _seed_user(store, user_id=FRESH_USER, target=85):
+    """Create a pre-existing user row for target-sync tests."""
+    store.setdefault("users", []).append({
+        "id": user_id,
+        "email": "user@example.com",
+        "name": "Test User",
+        "section": "A",
+        "batch": "A2",
+        "attendance_target": target,
+        "onboarded": True,
+        "semester_id": SEMESTER_ID,
+    })
+
+
+def _invalidate_ctx_cache():
+    """Clear the semester context in-process cache between tests."""
+    from app.services.semester import invalidate_semester_cache
+    invalidate_semester_cache()
+
+
+def test_patch_target_from_85_to_75():
+    """PATCH /me changes attendance_target and returns updated user."""
+    _invalidate_ctx_cache()
+    fake_db = _FakeDB()
+    _seed_semester(fake_db.store)
+    _seed_user(fake_db.store, target=85)
+    try:
+        client = _client_for(FRESH_USER, fake_db)
+        resp = client.patch(
+            "/api/users/me",
+            json={"attendance_target": 75},
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 200, resp.text
+        row = resp.json()["user"]
+        assert row["attendance_target"] == 75
+        # Verify GET /me returns the updated target
+        resp2 = client.get("/api/users/me", headers={"Authorization": "Bearer x"})
+        assert resp2.json()["attendance_target"] == 75
+        print("  OK  PATCH target 85→75 persisted and reflected on GET /me")
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_patch_target_reflected_in_dashboard():
+    """Dashboard returns the updated target in response when subjects exist."""
+    _invalidate_ctx_cache()
+    fake_db = _FakeDB()
+    _seed_semester(fake_db.store)
+    _seed_user(fake_db.store, target=80)
+
+    # Seed a minimal subject so the dashboard doesn't early-return
+    fake_db.store["subjects"] = [{
+        "id": "subj-1",
+        "semester_id": SEMESTER_ID,
+        "name": "Math",
+        "is_lab": False,
+    }]
+
+    try:
+        client = _client_for(FRESH_USER, fake_db)
+        # Change target to 75
+        client.patch(
+            "/api/users/me",
+            json={"attendance_target": 75},
+            headers={"Authorization": "Bearer x"},
+        )
+        # Dashboard should use the new target
+        resp = client.get("/api/dashboard", headers={"Authorization": "Bearer x"})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["target"] == 75
+        print("  OK  Dashboard uses updated target after PATCH")
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_patch_target_reflected_in_forecast():
+    """Forecast endpoints use user.attendance_target."""
+    _invalidate_ctx_cache()
+    fake_db = _FakeDB()
+    _seed_semester(fake_db.store)
+    _seed_user(fake_db.store, target=85)
+
+    # Seed a minimal subject so the forecast doesn't early-return
+    fake_db.store["subjects"] = [{
+        "id": "subj-1",
+        "semester_id": SEMESTER_ID,
+        "name": "Math",
+        "is_lab": False,
+    }]
+
+    try:
+        client = _client_for(FRESH_USER, fake_db)
+        # Change target to 75
+        client.patch(
+            "/api/users/me",
+            json={"attendance_target": 75},
+            headers={"Authorization": "Bearer x"},
+        )
+        resp = client.get("/api/forecast/semester", headers={"Authorization": "Bearer x"})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["target"] == 75
+        print("  OK  Semester forecast uses updated target after PATCH")
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_invalid_target_rejected():
+    """PATCH /me with invalid target falls back to 85."""
+    _invalidate_ctx_cache()
+    fake_db = _FakeDB()
+    _seed_semester(fake_db.store)
+    _seed_user(fake_db.store, target=85)
+    try:
+        client = _client_for(FRESH_USER, fake_db)
+        resp = client.patch(
+            "/api/users/me",
+            json={"attendance_target": 99},
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 200, resp.text
+        row = resp.json()["user"]
+        assert row["attendance_target"] == 85
+        print("  OK  Invalid target (99) falls back to 85")
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_target_change_only_no_other_fields():
+    """PATCH /me with only attendance_target doesn't overwrite other fields."""
+    _invalidate_ctx_cache()
+    fake_db = _FakeDB()
+    _seed_semester(fake_db.store)
+    _seed_user(fake_db.store, target=85)
+    try:
+        client = _client_for(FRESH_USER, fake_db)
+        resp = client.patch(
+            "/api/users/me",
+            json={"attendance_target": 75},
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 200, resp.text
+        row = resp.json()["user"]
+        assert row["attendance_target"] == 75
+        assert row["name"] == "Test User"
+        assert row["section"] == "A"
+        assert row["batch"] == "A2"
+        print("  OK  Target-only PATCH preserves other fields")
+    finally:
+        app.dependency_overrides.clear()

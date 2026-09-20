@@ -5,7 +5,7 @@ interface CacheEntry<T> {
   timestamp: number;
 }
 
-const STALE_MS = 30_000;
+const STALE_MS = 300_000; // 5 minutes — attendance changes infrequently
 
 const cache = new Map<string, CacheEntry<unknown>>();
 const inflight = new Map<string, Promise<unknown>>();
@@ -57,6 +57,7 @@ export function useCachedQuery<T>(
   const [loading, setLoading] = useState(!cached);
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const hasDataRef = useRef(!!cached);
 
   const runFetch = useCallback(
     (force: boolean) => {
@@ -69,7 +70,8 @@ export function useCachedQuery<T>(
         }
       }
 
-      setLoading(true);
+      if (!hasDataRef.current) setLoading(true);
+      hasDataRef.current = true;
       fetchAndCache(key, fetcher)
         .then((result) => {
           if (!mountedRef.current) return;

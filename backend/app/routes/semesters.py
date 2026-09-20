@@ -1,19 +1,7 @@
 from fastapi import APIRouter, HTTPException
 from app.core.database import get_db
-from app.models.semester import SemesterConfigCreate
 
 router = APIRouter(prefix="/api/semesters", tags=["semesters"])
-
-
-@router.post("")
-def create_semester(payload: SemesterConfigCreate):
-    db = get_db()
-    result = db.table("semester_config").insert({
-        "name": payload.name,
-        "start_date": payload.start_date.isoformat(),
-        "end_date": payload.end_date.isoformat(),
-    }).execute()
-    return {"message": "semester created", "data": result.data[0]}
 
 
 @router.get("")

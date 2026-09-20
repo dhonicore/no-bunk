@@ -5,54 +5,13 @@ from supabase import Client
 from app.core.database import get_db, get_user_db
 from app.core.auth import get_current_user_id, get_auth_claims
 from app.routes.users import ensure_user_exists
-from app.models.timetable import TimetableEntryCreate, TimetableEntryBulk
 from app.services import attendance as engine
 from app.services.attendance import resolve_today_schedule
-from app.services.semester import blackout_title_for, load_semester_context, invalidate_semester_cache
+from app.services.semester import blackout_title_for, load_semester_context
 
 router = APIRouter(prefix="/api/timetable", tags=["timetable"])
 
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-
-
-@router.post("")
-def create_entry(payload: TimetableEntryCreate):
-    db = get_db()
-    result = db.table("timetable_entries").insert({
-        "semester_id": payload.semester_id,
-        "section": payload.section,
-        "batch": payload.batch,
-        "day_of_week": payload.day_of_week,
-        "subject_id": payload.subject_id,
-        "start_time": payload.start_time.isoformat(),
-        "end_time": payload.end_time.isoformat(),
-        "room": payload.room,
-        "is_lab": payload.is_lab,
-    }).execute()
-    invalidate_semester_cache(payload.semester_id)
-    return {"message": "entry created", "data": result.data[0]}
-
-
-@router.post("/bulk")
-def create_entries_bulk(payload: TimetableEntryBulk):
-    db = get_db()
-    rows = []
-    for e in payload.entries:
-        rows.append({
-            "semester_id": e.semester_id,
-            "section": e.section,
-            "batch": e.batch,
-            "day_of_week": e.day_of_week,
-            "subject_id": e.subject_id,
-            "start_time": e.start_time.isoformat(),
-            "end_time": e.end_time.isoformat(),
-            "room": e.room,
-            "is_lab": e.is_lab,
-        })
-    result = db.table("timetable_entries").insert(rows).execute()
-    if payload.entries:
-        invalidate_semester_cache(payload.entries[0].semester_id)
-    return {"message": "entries created", "count": len(result.data or [])}
 
 
 @router.get("/semester/{semester_id}")
@@ -65,14 +24,6 @@ def get_timetable(semester_id: str, section: str | None = None, batch: str | Non
         query = query.eq("batch", batch)
     result = query.order("day_of_week").order("start_time").execute()
     return {"entries": result.data}
-
-
-@router.delete("/{entry_id}")
-def delete_entry(entry_id: str):
-    db = get_db()
-    db.table("timetable_entries").delete().eq("id", entry_id).execute()
-    invalidate_semester_cache()
-    return {"message": "entry deleted"}
 
 
 @router.get("/today")
@@ -185,19 +136,26 @@ def get_week_schedule(
     today = _date.today()
     monday = today - _timedelta(days=today.weekday())
     for dow in range(7):
+        target = monday + _timedelta(days=dow)
         day_classes = resolve_today_schedule(
-            target_date=monday + _timedelta(days=dow),
+            target_date=target,
             base_day_of_week=dow,
             entries=ctx.entries,
-            holidays=[],
-            overrides=[],
+            holidays=ctx.holidays,
+            overrides=ctx.overrides,
             section=use_section,
             batch=use_batch,
             subject_map=ctx.subject_map,
+            blackout_dates=ctx.blackout_dates,
         )
+        is_holiday = engine.is_holiday(target, ctx.holidays)
+        effective_dow = engine.effective_day_of_week(target, dow, ctx.overrides)
         days.append({
             "day_of_week": dow,
             "day_name": DAY_NAMES[dow],
+            "is_holiday": bool(is_holiday),
+            "is_override": effective_dow is not None and effective_dow != dow,
+            "effective_day": DAY_NAMES[effective_dow] if effective_dow is not None and effective_dow != dow else None,
             "classes": [
                 {
                     **c,

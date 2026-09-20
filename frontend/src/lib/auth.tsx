@@ -16,6 +16,8 @@ interface User {
   id: string;
   name: string;
   email: string;
+  section: string;
+  batch: string;
   onboarded: boolean;
   attendance_target: number;
 }
@@ -59,7 +61,7 @@ async function fetchProfileWithToken(
   });
 
   if (res.status === 404) {
-    return { id: userId, name: "", email: "", onboarded: false, attendance_target: 85 };
+    return { id: userId, name: "", email: "", section: "", batch: "", onboarded: false, attendance_target: 85 };
   }
 
   if (res.status === 409) {
@@ -81,6 +83,8 @@ async function fetchProfileWithToken(
     id: userId,
     name: profile.name ?? "",
     email: profile.email ?? "",
+    section: profile.section ?? "",
+    batch: profile.batch ?? "",
     onboarded: profile.onboarded ?? false,
     attendance_target: Number(profile.attendance_target ?? 85),
   };
@@ -132,6 +136,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             id: session.user.id,
             name: "",
             email: session.user.email ?? "",
+            section: "",
+            batch: "",
             onboarded: false,
             attendance_target: 85,
           });
