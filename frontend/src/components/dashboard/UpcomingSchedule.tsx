@@ -47,8 +47,17 @@ export function UpcomingSchedule({ days }: UpcomingScheduleProps) {
       </h2>
 
       {days === null ? (
-        <div className="nb-card-static px-5 py-6 text-center">
-          <p className="text-[13px] text-ink-faint animate-pulse">Loading...</p>
+        <div
+          className="flex flex-col gap-1.5"
+          aria-busy="true"
+          aria-label="Loading upcoming schedule"
+          data-testid="upcoming-skeleton"
+        >
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="nb-card-static px-4 py-3">
+              <div className="h-3 w-24 rounded bg-surface-elevated animate-pulse" />
+            </div>
+          ))}
         </div>
       ) : days.length === 0 ? (
         <div className="nb-card-static px-5 py-6 text-center">

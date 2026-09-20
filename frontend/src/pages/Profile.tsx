@@ -10,11 +10,16 @@ export function Profile() {
   const { user, logout, setAttendanceTarget } = useAuth();
   const [loggingOut, setLoggingOut] = useState(false);
   const [savingTarget, setSavingTarget] = useState(false);
+  const [pendingTarget, setPendingTarget] = useState<number | null>(null);
   const [targetError, setTargetError] = useState<string | null>(null);
 
   const handleTargetChange = useCallback(
     async (target: number) => {
-      if (!user || savingTarget || user.attendance_target === target) return;
+      // Optimistic highlight: the button responds immediately, matching
+      // the Dashboard behavior, and reverts if the save fails.
+      const current = pendingTarget ?? user?.attendance_target;
+      if (!user || savingTarget || target === current) return;
+      setPendingTarget(target);
       setSavingTarget(true);
       setTargetError(null);
       try {
@@ -27,10 +32,11 @@ export function Profile() {
       } catch {
         setTargetError("Failed to save target. Please try again.");
       } finally {
+        setPendingTarget(null);
         setSavingTarget(false);
       }
     },
-    [user, savingTarget, setAttendanceTarget],
+    [user, savingTarget, pendingTarget, setAttendanceTarget],
   );
 
   const handleLogout = async () => {
@@ -51,6 +57,8 @@ export function Profile() {
       </div>
     );
   }
+
+  const effectiveTarget = pendingTarget ?? user.attendance_target;
 
   return (
     <div className="px-5 pt-6">
@@ -101,9 +109,10 @@ export function Profile() {
                 key={t}
                 onClick={() => handleTargetChange(t)}
                 disabled={savingTarget}
+                aria-pressed={effectiveTarget === t}
                 className={cn(
-                  "flex-1 py-2.5 text-[13px] font-semibold rounded-lg transition-all duration-150",
-                  user.attendance_target === t
+                  "nb-pressable nb-focusable flex-1 py-2.5 text-[13px] font-semibold rounded-lg",
+                  effectiveTarget === t
                     ? "bg-ink text-bg"
                     : "bg-surface-elevated text-ink-faint border border-border hover:text-ink hover:border-ink-muted",
                   savingTarget && "opacity-50 pointer-events-none",
@@ -122,7 +131,7 @@ export function Profile() {
         <button
           onClick={handleLogout}
           disabled={loggingOut}
-          className="w-full py-3 text-[13px] font-semibold text-danger hover:bg-danger/10 rounded-lg transition-colors disabled:opacity-40 disabled:pointer-events-none mt-2"
+          className="nb-pressable nb-focusable w-full py-3 text-[13px] font-semibold text-danger hover:bg-danger/10 rounded-lg disabled:opacity-40 disabled:pointer-events-none mt-2"
         >
           {loggingOut ? "Signing out..." : "Log Out"}
         </button>

@@ -52,6 +52,11 @@
     min-height: 100dvh;
   }
 
+  button {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   #root {
     min-height: 100dvh;
     display: flex;
@@ -105,7 +110,7 @@
     background: var(--color-surface);
     color: var(--color-ink);
     cursor: pointer;
-    transition: background 0.15s ease;
+    transition: background 0.15s ease, transform 0.12s ease-out;
   }
 
   .nb-btn:hover {
@@ -114,6 +119,60 @@
 
   .nb-btn:active {
     background: rgba(255, 255, 255, 0.08);
+    transform: scale(0.97);
+  }
+
+  /* ── Motion system: restrained and purposeful ──────────────
+     press: 120ms — direct press feedback (user-initiated)
+     color: 150ms — selected / hovered state changes
+     enter: 180ms — page and progressive-content entrances
+     Easing is ease-out throughout: fast start reads as responsive.
+     Motion always communicates an action or state change. */
+
+  .nb-pressable {
+    transition:
+      transform 0.12s ease-out,
+      background-color 0.15s ease,
+      border-color 0.15s ease,
+      color 0.15s ease,
+      opacity 0.15s ease;
+  }
+
+  .nb-pressable:active {
+    transform: scale(0.97);
+  }
+
+  .nb-focusable:focus-visible {
+    outline: 2px solid rgba(245, 245, 247, 0.6);
+    outline-offset: 2px;
+  }
+
+  .nb-page-enter {
+    animation: nb-page-enter 0.18s ease-out both;
+  }
+
+  @keyframes nb-page-enter {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  .nb-fade {
+    animation: nb-fade 0.15s ease-out both;
+  }
+
+  @keyframes nb-fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
   }
 
   .nb-btn-primary {
@@ -169,7 +228,9 @@
   .animate-in-delay-1,
   .animate-in-delay-2,
   .animate-in-delay-3,
-  .animate-in-delay-4 {
+  .animate-in-delay-4,
+  .nb-page-enter,
+  .nb-fade {
     animation: none !important;
     opacity: 1 !important;
   }

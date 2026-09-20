@@ -34,10 +34,19 @@ export function Timetable() {
           Weekly
         </h2>
         {!week ? (
-          <div className="nb-card-static px-5 py-8 text-center">
-            <p className="text-[14px] font-medium text-ink-faint animate-pulse">
-              Loading timetable...
-            </p>
+          <div
+            className="flex flex-col gap-2"
+            aria-busy="true"
+            aria-label="Loading timetable"
+            data-testid="timetable-skeleton"
+          >
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="nb-card-static px-4 py-3">
+                <div className="h-3 w-16 rounded bg-surface-elevated animate-pulse mb-2" />
+                <div className="h-3 w-3/4 rounded bg-surface-elevated animate-pulse mb-1.5" />
+                <div className="h-3 w-1/2 rounded bg-surface-elevated animate-pulse" />
+              </div>
+            ))}
           </div>
         ) : (
           <div className="flex flex-col gap-2">

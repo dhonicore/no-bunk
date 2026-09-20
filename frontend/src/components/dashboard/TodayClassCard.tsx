@@ -41,7 +41,7 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
         index === 3 && "animate-in-delay-3"
       )}
     >
-      <div className={cn(canBunk ? "nb-card-safe" : "nb-card-danger")}>
+      <div className={cn(canBunk ? "nb-card-safe" : "nb-card-danger", "transition-colors duration-200")}>
         <div className="px-5 py-4">
           {/* Top: Subject + Time */}
           <div className="flex items-start justify-between gap-3 mb-3">
@@ -77,14 +77,14 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
                 <button
                   onClick={() => onRecord(subject.id, "present")}
                   disabled={isRecording}
-                  className="px-4 py-2 text-[12px] font-semibold rounded-lg bg-safe/15 text-safe hover:bg-safe/25 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+                  className="nb-pressable nb-focusable px-4 py-2 text-[12px] font-semibold rounded-lg bg-safe/15 text-safe hover:bg-safe/25 disabled:opacity-40 disabled:pointer-events-none"
                 >
                   {isRecording ? "..." : "Present"}
                 </button>
                 <button
                   onClick={() => onRecord(subject.id, "absent")}
                   disabled={isRecording}
-                  className="px-4 py-2 text-[12px] font-semibold rounded-lg bg-danger/12 text-danger hover:bg-danger/20 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+                  className="nb-pressable nb-focusable px-4 py-2 text-[12px] font-semibold rounded-lg bg-danger/12 text-danger hover:bg-danger/20 disabled:opacity-40 disabled:pointer-events-none"
                 >
                   {isRecording ? "..." : "Absent"}
                 </button>

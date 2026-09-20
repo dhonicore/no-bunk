@@ -4,8 +4,8 @@ import { cn } from "../../lib/utils";
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
   cn(
-    "flex flex-col items-center gap-0.5 px-4 py-1.5",
-    "transition-colors duration-150",
+    "flex flex-col items-center gap-0.5 px-4 py-1.5 rounded-lg",
+    "nb-pressable nb-focusable",
     isActive ? "text-ink" : "text-ink-faint"
   );
 

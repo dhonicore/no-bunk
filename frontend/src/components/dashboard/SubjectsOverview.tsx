@@ -9,7 +9,9 @@ export function SubjectsOverview({ subjects }: SubjectsOverviewProps) {
   if (subjects.length === 0) return null;
 
   return (
-    <section className="px-5 mb-5">
+    // Fades in when the progressive semester payload arrives instead of
+    // popping the layout below it.
+    <section className="px-5 mb-5 nb-fade">
       <h2 className="text-[13px] font-semibold text-ink-muted mb-3 px-0.5">
         All subjects
       </h2>

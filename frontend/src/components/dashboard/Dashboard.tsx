@@ -76,6 +76,7 @@ export function Dashboard() {
   const upcomingQuery = useCachedQuery("upcoming-forecast", fetcherUpcomingForecast);
 
   const [recordingId, setRecordingId] = useState<string | null>(null);
+  const [recordError, setRecordError] = useState<string | null>(null);
   const [pendingTarget, setPendingTarget] = useState<number | null>(null);
   const [savingTarget, setSavingTarget] = useState(false);
 
@@ -100,11 +101,13 @@ export function Dashboard() {
   // Authoritative target: pending user choice > backend value > auth value
   const effectiveTarget = pendingTarget ?? dash?.target ?? user?.attendance_target ?? 85;
 
-  const todayClasses = useMemo(() => {
+  // Single memo keyed on the effective target — previously this was
+  // computed twice per render (once with dash.target, once with the
+  // effective target), producing a fresh array identity every render.
+  const displayTodayClasses = useMemo(() => {
     if (!today || !dash) return [];
-    const target = dash.target;
-    return joinTodayClasses(today, dash.subjects, target);
-  }, [today, dash]);
+    return joinTodayClasses(today, dash.subjects, effectiveTarget);
+  }, [today, dash, effectiveTarget]);
 
   const semesterSubjects = useMemo(() => semester?.subjects ?? [], [semester]);
 
@@ -142,6 +145,7 @@ export function Dashboard() {
     async (subjectId: string, status: "present" | "absent") => {
       if (!today) return;
       setRecordingId(subjectId);
+      setRecordError(null);
 
       try {
         await recordAttendance(subjectId, today.date, status);
@@ -151,6 +155,7 @@ export function Dashboard() {
         todayQuery.refetch();
       } catch (err) {
         console.error("Failed to record attendance:", err);
+        setRecordError("Couldn't save attendance. Try again.");
       } finally {
         setRecordingId(null);
       }
@@ -159,11 +164,37 @@ export function Dashboard() {
   );
 
   if (loading && !dash) {
+    // Skeleton reserves the layout of the real content so first paint
+    // doesn't shift when data arrives.
     return (
-      <div className="px-5 pt-16 text-center">
-        <div className="text-[14px] font-medium text-ink-faint animate-pulse">
-          Loading...
+      <div aria-busy="true" aria-label="Loading dashboard" data-testid="dashboard-skeleton">
+        <div className="px-5 pt-6 pb-5">
+          <div className="h-3 w-20 rounded bg-surface-elevated animate-pulse mb-2" />
+          <div className="h-7 w-40 rounded bg-surface-elevated animate-pulse" />
         </div>
+        <section className="px-5 mb-5">
+          <div className="nb-card-static px-5 py-4">
+            <div className="h-3 w-32 rounded bg-surface-elevated animate-pulse mb-2" />
+            <div className="h-11 w-28 rounded bg-surface-elevated animate-pulse mb-3" />
+            <div className="flex gap-2 mb-3">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="flex-1 h-9 rounded-lg bg-surface-elevated animate-pulse" />
+              ))}
+            </div>
+            <div className="h-3 w-full rounded bg-surface-elevated animate-pulse" />
+          </div>
+        </section>
+        <section className="px-5 mb-5">
+          <div className="h-3 w-14 rounded bg-surface-elevated animate-pulse mb-3" />
+          <div className="flex flex-col gap-2">
+            {[0, 1].map((i) => (
+              <div key={i} className="nb-card-static px-5 py-4">
+                <div className="h-4 w-2/3 rounded bg-surface-elevated animate-pulse mb-3" />
+                <div className="h-3 w-1/3 rounded bg-surface-elevated animate-pulse" />
+              </div>
+            ))}
+          </div>
+        </section>
       </div>
     );
   }
@@ -190,10 +221,6 @@ export function Dashboard() {
   }
 
   if (!dash || !today) return null;
-
-  const displayTodayClasses = todayClasses.length > 0
-    ? joinTodayClasses(today, dash.subjects, effectiveTarget)
-    : todayClasses;
 
   const showAsHoliday = today.is_holiday || today.is_blackout;
 
@@ -231,8 +258,9 @@ export function Dashboard() {
                   key={t}
                   onClick={() => handleTargetChange(t)}
                   disabled={savingTarget}
+                  aria-pressed={effectiveTarget === t}
                   className={cn(
-                    "flex-1 py-2 text-[13px] font-semibold rounded-lg transition-all duration-150",
+                    "nb-pressable nb-focusable flex-1 py-2 text-[13px] font-semibold rounded-lg",
                     effectiveTarget === t
                       ? "bg-ink text-bg"
                       : "bg-surface-elevated text-ink-faint hover:text-ink",
@@ -264,6 +292,12 @@ export function Dashboard() {
         <h2 className="text-[13px] font-semibold text-ink-muted mb-3 px-0.5">
           Today
         </h2>
+
+        {recordError && (
+          <p role="alert" className="nb-fade text-[12px] font-medium text-danger mb-2 px-0.5">
+            {recordError}
+          </p>
+        )}
 
         {showAsHoliday ? (
           <div className="nb-card-static px-5 py-6 text-center">
