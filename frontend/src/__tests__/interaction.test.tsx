@@ -452,3 +452,88 @@ describe('interaction feedback', () => {
     );
   });
 });
+
+describe('dashboard hero status', () => {
+  function dashSubject(overrides: Record<string, unknown>) {
+    return {
+      id: 'subj-x',
+      name: 'Subj',
+      code: '',
+      attended: 0,
+      total: 0,
+      percentage: 0,
+      target: 85,
+      safeBunks: 0,
+      status: 'safe',
+      ...overrides,
+    };
+  }
+
+  function dashWith(subjects: Record<string, unknown>[], dangerCount: number) {
+    return {
+      ...DASH_FIXTURE,
+      subjects,
+      dangerCount,
+      totalSubjects: subjects.length,
+      totalConducted: 20,
+      totalPresent: 16,
+    };
+  }
+
+  it('shows danger status with the backend danger count', async () => {
+    vi.mocked(fetchDashboard).mockResolvedValue(
+      dashWith(
+        [
+          dashSubject({ id: 'a', name: 'A', status: 'danger' }),
+          dashSubject({ id: 'b', name: 'B', status: 'danger' }),
+          dashSubject({ id: 'c', name: 'C', status: 'safe' }),
+        ],
+        2,
+      ) as never,
+    );
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('2 below target')).toBeInTheDocument());
+    expect(screen.getByText('2 below target').className).toMatch('text-danger');
+    expect(screen.queryByText('On track')).not.toBeInTheDocument();
+  });
+
+  it('shows borderline status when nothing is in danger', async () => {
+    vi.mocked(fetchDashboard).mockResolvedValue(
+      dashWith([dashSubject({ id: 'a', name: 'A', status: 'borderline' })], 0) as never,
+    );
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() =>
+      expect(screen.getByText('On target · 1 borderline')).toBeInTheDocument(),
+    );
+    expect(screen.getByText('On target · 1 borderline').className).toMatch('text-warn');
+  });
+
+  it('shows safe status when every subject is safe', async () => {
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('On track')).toBeInTheDocument());
+    expect(screen.getByText('On track').className).toMatch('text-safe');
+  });
+
+  it('shows no status line when there is nothing to judge', async () => {
+    vi.mocked(fetchDashboard).mockResolvedValue(
+      {
+        ...DASH_FIXTURE,
+        subjects: [],
+        dangerCount: 0,
+        totalSubjects: 0,
+        totalConducted: 0,
+        totalPresent: 0,
+        overallPercentage: 0,
+      } as never,
+    );
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('Today')).toBeInTheDocument());
+    expect(screen.queryByText('On track')).not.toBeInTheDocument();
+    expect(screen.queryByText(/below target/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/borderline/i)).not.toBeInTheDocument();
+  });
+});

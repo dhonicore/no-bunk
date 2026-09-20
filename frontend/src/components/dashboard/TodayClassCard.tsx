@@ -31,7 +31,12 @@ function getDecisionMessage(classItem: TodayClass): { text: string; color: strin
 export function TodayClassCard({ classItem, index, isRecording, onRecord }: TodayClassCardProps) {
   const { subject, time, endTime, canBunk, recordedStatus } = classItem;
   const isRecorded = recordedStatus !== null;
+  // Borderline subjects must not look safe while undecided: amber border,
+  // badge, and verdict — but only where green would mislead. An unsafe
+  // verdict stays red, and recorded cards keep their record state.
+  const showBorderline = !isRecorded && canBunk && subject.status === "borderline";
   const decision = getDecisionMessage(classItem);
+  const decisionColor = showBorderline ? "text-warn" : decision.color;
 
   return (
     <div
@@ -42,7 +47,7 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
         index === 3 && "animate-in-delay-3"
       )}
     >
-      <div className={cn(canBunk ? "nb-card-safe" : "nb-card-danger", "transition-colors duration-200")}>
+      <div className={cn(showBorderline ? "nb-card-warn" : canBunk ? "nb-card-safe" : "nb-card-danger", "transition-colors duration-200")}>
         <div className="px-5 py-4">
           {/* Top: Subject + Time */}
           <div className="flex items-start justify-between gap-3 mb-3">
@@ -50,16 +55,21 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
               <h3 className="text-[16px] font-semibold tracking-[-0.01em] text-ink leading-tight truncate">
                 {subject.name}
               </h3>
-              <div className="text-[12px] text-ink-faint mt-0.5">
+              <div className="text-[12px] text-ink-faint mt-0.5 tabular-nums">
                 {formatTime(time)} — {formatTime(endTime)}
               </div>
             </div>
+            {showBorderline && (
+              <span className="nb-badge nb-badge-warn flex-shrink-0 mt-0.5">
+                Borderline
+              </span>
+            )}
           </div>
 
           {/* Decision message — the focal point. A check confirms a
               saved record for both Present and Absent; the color keeps
               their meanings distinct. */}
-          <div className={cn("text-[14px] font-semibold mb-3 flex items-center gap-1.5", decision.color)}>
+          <div className={cn("text-[14px] font-semibold mb-3 flex items-center gap-1.5", decisionColor)}>
             {isRecorded && <Check size={15} strokeWidth={2.5} aria-hidden="true" />}
             {decision.text}
           </div>
@@ -67,11 +77,11 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
           {/* Bottom: Numbers + Action */}
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-baseline gap-2">
-              <span className="text-[22px] font-bold tracking-[-0.02em] text-ink">
+              <span className="text-[22px] font-bold tracking-[-0.02em] text-ink tabular-nums">
                 {subject.percentage}
                 <span className="text-[14px] text-ink-muted">%</span>
               </span>
-              <span className="text-[12px] text-ink-faint">
+              <span className="text-[12px] text-ink-faint tabular-nums">
                 {subject.attended}/{subject.total}
               </span>
             </div>

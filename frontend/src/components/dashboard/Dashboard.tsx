@@ -129,6 +129,20 @@ export function Dashboard() {
   // as though they belong to the new target.
   const forecastStale = !!dash && dash.target !== effectiveTarget;
 
+  // Hero status, composed from backend-provided per-subject statuses only.
+  // dangerCount is the backend's own count; borderline subjects are counted
+  // the same way. No thresholds are re-implemented here: worst-of errs
+  // toward attention, never toward false complacency.
+  const borderlineCount = dash?.subjects.filter((s) => s.status === "borderline").length ?? 0;
+  const heroStatus =
+    !dash || dash.subjects.length === 0 || dash.totalConducted === 0
+      ? null
+      : dash.dangerCount > 0
+        ? "danger"
+        : borderlineCount > 0
+          ? "borderline"
+          : "safe";
+
   // Single memo keyed on the effective target — previously this was
   // computed twice per render (once with dash.target, once with the
   // effective target), producing a fresh array identity every render.
@@ -274,11 +288,29 @@ export function Dashboard() {
               Overall attendance
             </div>
             <div className="flex items-baseline gap-1">
-              <span className="text-[44px] font-bold tracking-[-0.03em] leading-none text-ink">
+              <span className="text-[44px] font-bold tracking-[-0.03em] leading-none text-ink tabular-nums">
                 {dash.overallPercentage}
               </span>
               <span className="text-[24px] font-semibold text-ink-muted">%</span>
             </div>
+            {heroStatus && (
+              <div
+                className={cn(
+                  "text-[13px] font-semibold mt-1 tabular-nums",
+                  heroStatus === "danger"
+                    ? "text-danger"
+                    : heroStatus === "borderline"
+                      ? "text-warn"
+                      : "text-safe",
+                )}
+              >
+                {heroStatus === "danger"
+                  ? `${dash.dangerCount} below target`
+                  : heroStatus === "borderline"
+                    ? `On target · ${borderlineCount} borderline`
+                    : "On track"}
+              </div>
+            )}
           </div>
 
           {/* Target selector */}
@@ -305,7 +337,7 @@ export function Dashboard() {
                     "nb-pressable nb-focusable flex-1 py-2 text-[13px] font-semibold rounded-lg",
                     effectiveTarget === t
                       ? "bg-ink text-bg"
-                      : "bg-surface-elevated text-ink-faint hover:text-ink",
+                      : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
                     savingTarget && effectiveTarget !== t && "opacity-50 pointer-events-none",
                   )}
                 >
@@ -322,11 +354,11 @@ export function Dashboard() {
 
           {/* Stats */}
           <div className={cn("flex items-center justify-between text-[13px] pt-3 border-t border-border-soft transition-opacity duration-200", forecastStale && "opacity-60")}>
-            <span className="text-ink-muted">
+            <span className="text-ink-muted tabular-nums">
               {dash.totalPresent}/{dash.totalConducted} attended
             </span>
             {semesterSubjects.length > 0 && (
-              <span className="text-ink-faint">
+              <span className="text-ink-faint tabular-nums">
                 {semesterSubjects.reduce((a, s) => a + s.remaining_classes, 0)} remaining this semester
               </span>
             )}
@@ -336,7 +368,7 @@ export function Dashboard() {
 
       {/* Today */}
       <section className="px-5 mb-5">
-        <h2 className="text-[13px] font-semibold text-ink-muted mb-3 px-0.5">
+        <h2 className="text-[11px] font-semibold text-ink-muted uppercase tracking-wider mb-3 px-0.5">
           Today
         </h2>
 

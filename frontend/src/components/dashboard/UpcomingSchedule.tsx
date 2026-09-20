@@ -42,7 +42,7 @@ interface UpcomingScheduleProps {
 export function UpcomingSchedule({ days }: UpcomingScheduleProps) {
   return (
     <section className="px-5 mb-5">
-      <h2 className="text-[13px] font-semibold text-ink-muted mb-3 px-0.5">
+      <h2 className="text-[11px] font-semibold text-ink-muted uppercase tracking-wider mb-3 px-0.5">
         Upcoming
       </h2>
 

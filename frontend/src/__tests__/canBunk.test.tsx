@@ -168,4 +168,38 @@ describe('TodayClassCard rendering', () => {
     renderCard(cls);
     expect(screen.getByText('You need to attend this class')).toBeInTheDocument();
   });
+
+  it('borderline subject with a safe verdict gets amber treatment, not green', () => {
+    const cls = makeClass(
+      { attended: 18, total: 20, percentage: 90, safeBunks: 1, status: 'borderline' },
+      { can_bunk_today: true, after_skip_percentage: 85.7, reason: 'Skipping drops to 85.7% (target 85%)' },
+    );
+    const { container } = renderCard(cls);
+    expect(container.querySelector('.nb-card-warn')).not.toBeNull();
+    expect(container.querySelector('.nb-card-safe')).toBeNull();
+    expect(screen.getByText('Borderline')).toBeInTheDocument();
+    expect(screen.getByText('Skipping drops to 85.7% (target 85%)')).toBeInTheDocument();
+  });
+
+  it('borderline subject with an unsafe verdict stays red', () => {
+    const cls = makeClass(
+      { attended: 18, total: 21, percentage: 85.7, safeBunks: 0, status: 'borderline' },
+      { can_bunk_today: false, after_skip_percentage: 81.8, reason: 'Skipping drops to 81.8% — below target 85%' },
+    );
+    const { container } = renderCard(cls);
+    expect(container.querySelector('.nb-card-danger')).not.toBeNull();
+    expect(container.querySelector('.nb-card-warn')).toBeNull();
+    expect(screen.queryByText('Borderline')).not.toBeInTheDocument();
+  });
+
+  it('recorded borderline subject keeps its record state, not amber', () => {
+    const cls = makeClass(
+      { attended: 18, total: 20, percentage: 90, safeBunks: 1, status: 'borderline' },
+      { can_bunk_today: true, recorded_status: 'present' },
+    );
+    const { container } = renderCard(cls);
+    expect(container.querySelector('.nb-card-warn')).toBeNull();
+    expect(screen.getByText('Present today')).toBeInTheDocument();
+    expect(screen.queryByText('Borderline')).not.toBeInTheDocument();
+  });
 });

@@ -116,7 +116,7 @@ export function Profile() {
                   "nb-pressable nb-focusable flex-1 py-2.5 text-[13px] font-semibold rounded-lg",
                   effectiveTarget === t
                     ? "bg-ink text-bg"
-                    : "bg-surface-elevated text-ink-faint border border-border hover:text-ink hover:border-ink-muted",
+                    : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
                   savingTarget && "opacity-50 pointer-events-none",
                 )}
               >

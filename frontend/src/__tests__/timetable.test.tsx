@@ -269,6 +269,44 @@ describe('SubjectsOverview forecast label', () => {
     expect(screen.getByText('Target out of reach')).toBeInTheDocument();
     expect(screen.queryByText(/remaining semester classes/)).not.toBeInTheDocument();
   });
+
+  it('borderline subjects get an explicit amber label, never the safe line', () => {
+    render(
+      <SubjectsOverview
+        subjects={[makeSubject({ status: 'borderline', max_future_absences: 2 })]}
+      />,
+    );
+    const label = screen.getByText('Borderline · Can miss 2 more');
+    expect(label).toBeInTheDocument();
+    expect(label.className).toMatch('text-warn');
+    expect(screen.queryByText('Can miss 2 more')).not.toBeInTheDocument();
+  });
+
+  it('borderline subjects with no budget left say so explicitly', () => {
+    render(
+      <SubjectsOverview subjects={[makeSubject({ status: 'borderline', max_future_absences: 0 })]} />,
+    );
+    expect(screen.getByText('Borderline · No absences left')).toBeInTheDocument();
+  });
+
+  it('orders danger before borderline before safe, alphabetical within groups', () => {
+    render(
+      <SubjectsOverview
+        subjects={[
+          makeSubject({ subject_id: 'z', name: 'ZebraSafe', status: 'safe', max_future_absences: 3 }),
+          makeSubject({ subject_id: 'a', name: 'AppleDanger', status: 'danger' }),
+          makeSubject({ subject_id: 'm', name: 'MangoBorderline', status: 'borderline', max_future_absences: 1 }),
+          makeSubject({ subject_id: 'b', name: 'AvocadoDanger', status: 'danger' }),
+        ]}
+      />,
+    );
+    const text = document.body.textContent ?? '';
+    const order = ['AppleDanger', 'AvocadoDanger', 'MangoBorderline', 'ZebraSafe'].map((n) =>
+      text.indexOf(n),
+    );
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((x, y) => x - y)).toEqual(order);
+  });
 });
 
 describe('formatTime', () => {

@@ -13,7 +13,7 @@
   --color-surface-elevated: #2C2C2E;
   --color-ink: #F5F5F7;
   --color-ink-muted: #8E8E93;
-  --color-ink-faint: #636366;
+  --color-ink-faint: #85858C;
   --color-border: rgba(255, 255, 255, 0.06);
   --color-border-soft: rgba(255, 255, 255, 0.04);
 
@@ -68,6 +68,7 @@
   .nb-card-static {
     background: var(--color-surface);
     border-radius: var(--radius-md);
+    border: 1px solid var(--color-border);
   }
 
   .nb-card-safe {
@@ -80,6 +81,12 @@
     background: var(--color-surface);
     border-radius: var(--radius-md);
     border: 1px solid rgba(255, 69, 58, 0.25);
+  }
+
+  .nb-card-warn {
+    background: var(--color-surface);
+    border-radius: var(--radius-md);
+    border: 1px solid rgba(255, 214, 10, 0.25);
   }
 
   .nb-badge {
