@@ -5,6 +5,7 @@ import {
   fetchTodayForecast,
   fetchSemesterForecast,
   recordAttendance,
+  deleteAttendance,
 } from "../lib/api";
 import { useCachedQuery, invalidateCache } from "../lib/useCachedQuery";
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../lib/sound";
@@ -80,11 +81,13 @@ function HistoryRow({
   group,
   state,
   saving,
+  undoing,
   onSave,
 }: {
   group: SessionGroup;
   state: SessionState;
   saving: boolean;
+  undoing: boolean;
   onSave: (subjectId: string, status: "present" | "absent") => void;
 }) {
   const sid = group.subject_id;
@@ -122,7 +125,7 @@ function HistoryRow({
           {saving ? (
             <span role="status" className="flex items-center gap-1.5">
               <span className="h-1.5 w-1.5 rounded-full bg-ink-muted animate-pulse" />
-              Saving…
+              {undoing ? "Undoing…" : "Saving…"}
             </span>
           ) : state === "present" ? (
             <>
@@ -176,22 +179,29 @@ function HistoryGroups({
   onSave,
 }: {
   groups: SessionGroup[];
-  local: Record<string, "present" | "absent">;
+  local: Record<string, "present" | "absent" | null>;
   savingId: string | null;
   onSave: (subjectId: string, status: "present" | "absent") => void;
 }) {
   return (
     <>
       {groups.map((g) => {
-        // Local optimism (tap or confirmed save) wins until fresh
-        // server state arrives and clears it — see arrival effect.
-        const state = local[g.subject_id] ?? g.recorded_status ?? null;
+        // Local optimism wins while its key exists — a null value is an
+        // explicit undo marker, NOT missing data (hence hasOwn, not ??).
+        const state: SessionState = Object.hasOwn(local, g.subject_id)
+          ? local[g.subject_id]
+          : (g.recorded_status ?? null);
+        const saving = savingId === g.subject_id;
+        // Undoing = saving with nothing selected: the previous confirmed
+        // state is known (server still holds it), so name the action.
+        const undoing = saving && state === null && g.recorded_status != null;
         return (
           <HistoryRow
             key={g.subject_id}
             group={g}
             state={state}
-            saving={savingId === g.subject_id}
+            saving={saving}
+            undoing={undoing}
             onSave={onSave}
           />
         );
@@ -267,7 +277,9 @@ export function History() {
     [day],
   );
 
-  const [local, setLocal] = useState<Record<string, "present" | "absent">>({});
+  // null-valued keys are explicit undo markers (see hasOwn merge in
+  // HistoryGroups): they mean "unmarked on purpose", not "unknown".
+  const [local, setLocal] = useState<Record<string, "present" | "absent" | null>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -283,14 +295,34 @@ export function History() {
   // failure, day switch, or remount. Multi-tab divergence resolves on
   // the next date switch or reload.
 
+  // Current effective status for one subject (local optimism first).
+  const effectiveStatus = useCallback(
+    (subjectId: string): SessionState => {
+      const server =
+        day?.classes.find((c) => c.subject_id === subjectId)?.recorded_status ?? null;
+      return Object.hasOwn(local, subjectId) ? local[subjectId] : server;
+    },
+    [day, local],
+  );
+
   const handleSave = useCallback(
     async (subjectId: string, status: "present" | "absent") => {
+      // Tapping the active status undoes the mark instead of re-marking.
+      // One control per shared record, so a grouped multi-session row can
+      // never delete one session's attendance but keep another's: there
+      // is only ever a single record to remove.
+      if (savingId === subjectId) return;
       if (soundOn) primeAudio();
-      setLocal((prev) => ({ ...prev, [subjectId]: status }));
+      const undoing = effectiveStatus(subjectId) === status;
+      setLocal((prev) => ({ ...prev, [subjectId]: undoing ? null : status }));
       setSavingId(subjectId);
       setSaveError(null);
       try {
-        await recordAttendance(subjectId, selected, status);
+        if (undoing) {
+          await deleteAttendance(subjectId, selected);
+        } else {
+          await recordAttendance(subjectId, selected, status);
+        }
         if (soundOn) {
           playConfirm();
           vibrateTick();
@@ -306,18 +338,23 @@ export function History() {
         invalidateCache(`history-day:${selected}`);
         dayQuery.refetch();
       } catch {
+        // The server still holds the pre-tap state (the failed write
+        // changed nothing), so dropping the local entry restores the
+        // last confirmed status — for undo and mark alike.
         setLocal((prev) => {
           const next = { ...prev };
           delete next[subjectId];
           return next;
         });
-        setSaveError("Couldn't save attendance. Try again.");
+        setSaveError(
+          undoing ? "Couldn't undo. Try again." : "Couldn't save attendance. Try again.",
+        );
         dayQuery.refetch();
       } finally {
         setSavingId(null);
       }
     },
-    [selected, soundOn, dayQuery],
+    [selected, soundOn, dayQuery, savingId, effectiveStatus],
   );
 
   const selectedRef = useRef<HTMLButtonElement | null>(null);

@@ -1,4 +1,4 @@
-import { Check } from "lucide-react";
+import { Check, Undo2 } from "lucide-react";
 import { cn, formatTime } from "../../lib/utils";
 import type { TodayClass } from "../../types";
 
@@ -7,6 +7,11 @@ interface TodayClassCardProps {
   index: number;
   isRecording: boolean;
   onRecord: (subjectId: string, status: "present" | "absent") => void;
+  /** True while an undo (DELETE) is in flight for this card. */
+  undoing?: boolean;
+  /** When provided, a recorded card's verdict becomes tappable to undo.
+      Omitted renders the legacy static verdict (backward compatible). */
+  onUndo?: (subjectId: string) => void;
 }
 
 function getDecisionMessage(classItem: TodayClass): { text: string; color: string } {
@@ -28,7 +33,7 @@ function getDecisionMessage(classItem: TodayClass): { text: string; color: strin
   return { text: reason, color: "text-danger" };
 }
 
-export function TodayClassCard({ classItem, index, isRecording, onRecord }: TodayClassCardProps) {
+export function TodayClassCard({ classItem, index, isRecording, undoing = false, onRecord, onUndo }: TodayClassCardProps) {
   const { subject, time, endTime, canBunk, recordedStatus } = classItem;
   const isRecorded = recordedStatus !== null;
   // Borderline subjects must not look safe while undecided: amber border,
@@ -68,12 +73,25 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
 
           {/* Decision message — the focal point. While saving, the tapped
               choice shows neutrally marked as unconfirmed; only a
-              successful save earns the colored checkmark. */}
+              successful save earns the colored checkmark. A recorded
+              verdict is tappable to undo it (same styling, plus an
+              undo glyph and an explicit label). */}
           {isRecording ? (
             <div role="status" className="text-[14px] font-semibold mb-3 flex items-center gap-1.5 text-ink-faint">
               <span className="h-1.5 w-1.5 rounded-full bg-ink-muted animate-pulse flex-shrink-0" />
-              {decision.text} · Saving…
+              {undoing ? "Undoing…" : `${decision.text} · Saving…`}
             </div>
+          ) : isRecorded && onUndo ? (
+            <button
+              type="button"
+              onClick={() => onUndo(subject.id)}
+              aria-label={`Undo ${recordedStatus} marking for ${subject.name}`}
+              className={cn("nb-pressable nb-focusable text-[14px] font-semibold mb-3 flex items-center gap-1.5", decisionColor)}
+            >
+              <Check size={15} strokeWidth={2.5} aria-hidden="true" />
+              {decision.text}
+              <Undo2 size={14} className="opacity-70" aria-hidden="true" />
+            </button>
           ) : (
             <div className={cn("text-[14px] font-semibold mb-3 flex items-center gap-1.5", decisionColor)}>
               {isRecorded && <Check size={15} strokeWidth={2.5} aria-hidden="true" />}

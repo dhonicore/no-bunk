@@ -13,6 +13,7 @@ import {
   fetchUpcomingForecast,
   fetchWeekTimetable,
   recordAttendance,
+  deleteAttendance,
   patchUser,
 } from '../lib/api';
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from '../lib/sound';
@@ -29,6 +30,7 @@ vi.mock('../lib/api', () => ({
   fetchUpcomingForecast: vi.fn(),
   fetchWeekTimetable: vi.fn(),
   recordAttendance: vi.fn(),
+  deleteAttendance: vi.fn(),
   patchUser: vi.fn(),
 }));
 
@@ -175,6 +177,7 @@ function mockDashboardApi() {
   vi.mocked(fetchSemesterForecast).mockResolvedValue(SEMESTER_FIXTURE as never);
   vi.mocked(fetchUpcomingForecast).mockResolvedValue({ days: [] } as never);
   vi.mocked(recordAttendance).mockResolvedValue(undefined);
+  vi.mocked(deleteAttendance).mockResolvedValue({ message: 'record deleted', deleted: true });
   vi.mocked(patchUser).mockResolvedValue(undefined);
 }
 
@@ -632,5 +635,77 @@ describe('complete yesterday nudge', () => {
 
     await waitFor(() => expect(screen.getByText('Holiday today.')).toBeInTheDocument());
     expect(screen.queryByText('Complete yesterday')).not.toBeInTheDocument();
+  });
+});
+
+describe('today undo marking', () => {
+  function recordedTodayFixture() {
+    return {
+      ...TODAY_FIXTURE,
+      classes: [{ ...TODAY_FIXTURE.classes[0], recorded_status: 'present' }],
+    } as never;
+  }
+
+  it('recorded card offers undo; tap deletes and restores action buttons', async () => {
+    vi.mocked(fetchTodayForecast).mockResolvedValue(recordedTodayFixture());
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
+    const undo = screen.getByRole('button', { name: 'Undo present marking for DDCO' });
+    fireEvent.click(undo);
+
+    await waitFor(() =>
+      expect(vi.mocked(deleteAttendance)).toHaveBeenCalledWith(
+        'ddco',
+        TODAY_FIXTURE.date,
+      ),
+    );
+    expect(vi.mocked(deleteAttendance)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(recordAttendance)).not.toHaveBeenCalled();
+    // Unmarked again: Present/Absent return, verdict advisory text returns.
+    await waitFor(() => expect(screen.getByText('Present')).toBeInTheDocument());
+    expect(screen.getByText('Absent')).toBeInTheDocument();
+    expect(screen.queryByText('Present today')).not.toBeInTheDocument();
+  });
+
+  it('failed undo restores the recorded card with an error', async () => {
+    vi.mocked(deleteAttendance).mockRejectedValueOnce(new Error('offline'));
+    vi.mocked(fetchTodayForecast).mockResolvedValue(recordedTodayFixture());
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Undo present marking for DDCO' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't undo. Try again."),
+    );
+    expect(screen.getByText('Present today')).toBeInTheDocument();
+    expect(screen.queryByText('Present')).not.toBeInTheDocument();
+  });
+
+  it('undo success plays confirmation feedback when enabled', async () => {
+    vi.mocked(useSoundEnabled).mockReturnValue([true, vi.fn()]);
+    vi.mocked(fetchTodayForecast).mockResolvedValue(recordedTodayFixture());
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Undo present marking for DDCO' }));
+
+    await waitFor(() => expect(vi.mocked(playConfirm)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(vibrateTick)).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByText('Present')).toBeInTheDocument());
+  });
+
+  it('totals refresh after an undo via dashboard refetch', async () => {
+    vi.mocked(fetchTodayForecast).mockResolvedValue(recordedTodayFixture());
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
+    const callsBefore = vi.mocked(fetchDashboard).mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Undo present marking for DDCO' }));
+
+    await waitFor(() =>
+      expect(vi.mocked(fetchDashboard).mock.calls.length).toBeGreaterThan(callsBefore),
+    );
   });
 });

@@ -65,8 +65,25 @@ class _FakeTable:
         self._updates = data
         return self
 
+    def delete(self):
+        self._deletes = True
+        return self
+
     def execute(self):
         rows = self._db.store.setdefault(self._table, [])
+        matched = [
+            r for r in rows
+            if all(r.get(k) == v for k, v in self._filters.items())
+            and all(k in self._in_filters and r.get(k) in self._in_filters[k]
+                    for k in self._in_filters)
+        ]
+
+        if getattr(self, "_deletes", False):
+            self._db.query_count += 1
+            removed = [dict(r) for r in matched]
+            for r in matched:
+                rows.remove(r)
+            return SimpleNamespace(data=removed)
 
         if self._insert_rows is not None:
             self._db.query_count += 1
@@ -619,6 +636,194 @@ def test_multi_session_day_shares_single_record():
         assert len(rows) == 1, f"Expected exactly 1 record row, got {len(rows)}"
         assert rows[0]["status"] == "absent"
         print("  OK  Double-session day shares a single record (last write wins)")
+    finally:
+        invalidate_semester_cache()
+        app.dependency_overrides.clear()
+
+
+def _seed_record(store, user_id=USER_ID, subject_id=SUBJECT_MATH,
+                 record_date="2026-09-14", status="present"):
+    """Seed one attendance record row directly."""
+    store.setdefault("attendance_records", []).append({
+        "id": f"rec-{user_id[:8]}-{subject_id}-{record_date}",
+        "user_id": user_id,
+        "subject_id": subject_id,
+        "date": record_date,
+        "status": status,
+    })
+
+
+def _user_rows(store, user_id, subject_id, record_date):
+    return [
+        r for r in store.get("attendance_records", [])
+        if r["user_id"] == user_id
+        and r["subject_id"] == subject_id
+        and r["date"] == record_date
+    ]
+
+
+def test_delete_record_removes_row():
+    """DELETE removes the user's own record and reports deleted=true."""
+    store = {}
+    _seed_semester(store)
+    _seed_user(store)
+    _seed_subjects(store)
+    _seed_timetable(store)
+    _seed_record(store)
+
+    invalidate_semester_cache()
+    fake_db = _FakeDB(store)
+    try:
+        client = _client_for(USER_ID, fake_db)
+        resp = client.delete(
+            "/api/attendance/record?subject_id=subj-math-001&date=2026-09-14",
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["deleted"] is True
+        assert _user_rows(store, USER_ID, SUBJECT_MATH, "2026-09-14") == []
+        print("  OK  DELETE removes own record (deleted=true)")
+    finally:
+        invalidate_semester_cache()
+        app.dependency_overrides.clear()
+
+
+def test_delete_record_missing_is_idempotent():
+    """DELETE with no matching row succeeds with deleted=false (safe retry)."""
+    store = {}
+    _seed_semester(store)
+    _seed_user(store)
+    _seed_subjects(store)
+    _seed_timetable(store)
+
+    invalidate_semester_cache()
+    fake_db = _FakeDB(store)
+    try:
+        client = _client_for(USER_ID, fake_db)
+        resp = client.delete(
+            "/api/attendance/record?subject_id=subj-math-001&date=2026-09-14",
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["deleted"] is False
+        print("  OK  DELETE missing row is idempotent (deleted=false)")
+    finally:
+        invalidate_semester_cache()
+        app.dependency_overrides.clear()
+
+
+def test_delete_record_unknown_subject_404():
+    """DELETE rejects subjects outside the user's semester."""
+    store = {}
+    _seed_semester(store)
+    _seed_user(store)
+    _seed_subjects(store)
+    _seed_timetable(store)
+
+    invalidate_semester_cache()
+    fake_db = _FakeDB(store)
+    try:
+        client = _client_for(USER_ID, fake_db)
+        resp = client.delete(
+            "/api/attendance/record?subject_id=subj-nope&date=2026-09-14",
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 404, resp.text
+        print("  OK  DELETE unknown subject rejected (404)")
+    finally:
+        invalidate_semester_cache()
+        app.dependency_overrides.clear()
+
+
+def test_delete_record_invalid_date_400():
+    """DELETE rejects malformed dates."""
+    store = {}
+    _seed_semester(store)
+    _seed_user(store)
+    _seed_subjects(store)
+    _seed_timetable(store)
+
+    invalidate_semester_cache()
+    fake_db = _FakeDB(store)
+    try:
+        client = _client_for(USER_ID, fake_db)
+        resp = client.delete(
+            "/api/attendance/record?subject_id=subj-math-001&date=not-a-date",
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 400, resp.text
+        print("  OK  DELETE invalid date rejected (400)")
+    finally:
+        invalidate_semester_cache()
+        app.dependency_overrides.clear()
+
+
+def test_delete_record_is_user_scoped():
+    """DELETE as user-1 never touches user-2's row with the same key."""
+    other_id = "66666666-6666-6666-6666-666666666666"
+    store = {}
+    _seed_semester(store)
+    _seed_user(store)
+    _seed_subjects(store)
+    _seed_timetable(store)
+    store.setdefault("users", []).append({
+        "id": other_id,
+        "email": "other@example.com",
+        "name": "Other",
+        "section": "A",
+        "batch": "A2",
+        "attendance_target": 85,
+        "onboarded": True,
+        "semester_id": SEMESTER_ID,
+    })
+    _seed_record(store, user_id=other_id)
+
+    invalidate_semester_cache()
+    fake_db = _FakeDB(store)
+    try:
+        client = _client_for(USER_ID, fake_db)
+        resp = client.delete(
+            "/api/attendance/record?subject_id=subj-math-001&date=2026-09-14",
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["deleted"] is False
+        rows = _user_rows(store, other_id, SUBJECT_MATH, "2026-09-14")
+        assert len(rows) == 1 and rows[0]["status"] == "present"
+        print("  OK  DELETE scoped to JWT user; other user's row intact")
+    finally:
+        invalidate_semester_cache()
+        app.dependency_overrides.clear()
+
+
+def test_delete_record_unenrolled_400():
+    """DELETE rejects users not enrolled in a semester."""
+    bare_id = "77777777-7777-7777-7777-777777777777"
+    store = {}
+    _seed_semester(store)
+    _seed_subjects(store)
+    _seed_timetable(store)
+    store.setdefault("users", []).append({
+        "id": bare_id,
+        "email": "bare@example.com",
+        "name": "Bare",
+        "section": "A",
+        "batch": "A2",
+        "attendance_target": 85,
+        "onboarded": True,
+        "semester_id": None,
+    })
+
+    invalidate_semester_cache()
+    fake_db = _FakeDB(store)
+    try:
+        client = _client_for(bare_id, fake_db)
+        resp = client.delete(
+            "/api/attendance/record?subject_id=subj-math-001&date=2026-09-14",
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 400, resp.text
+        print("  OK  DELETE unenrolled user rejected (400)")
     finally:
         invalidate_semester_cache()
         app.dependency_overrides.clear()

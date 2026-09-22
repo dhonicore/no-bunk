@@ -194,6 +194,27 @@ export async function recordAttendance(
   });
 }
 
+export interface DeleteAttendanceResult {
+  message: string;
+  deleted: boolean;
+}
+
+/**
+ * Delete one attendance record (undo a mark). Idempotent: deleting a
+ * non-existent record succeeds with deleted=false, so retries are safe.
+ * Scoped to the authenticated user server-side (query filter + RLS).
+ */
+export async function deleteAttendance(
+  subjectId: string,
+  date: string,
+): Promise<DeleteAttendanceResult> {
+  const params = new URLSearchParams({ subject_id: subjectId, date });
+  return apiFetch<DeleteAttendanceResult>(
+    `/api/attendance/record?${params.toString()}`,
+    { method: "DELETE" },
+  );
+}
+
 // ── Onboarding API ─────────────────────────────────────────
 
 export async function fetchScheduledCounts(

@@ -335,6 +335,66 @@ def mark_records_bulk(
     return {"message": "records marked", "created": created, "updated": updated}
 
 
+@router.delete("/record")
+def delete_record(
+    subject_id: str,
+    date: str,
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+    db: Client = Depends(get_user_db),
+):
+    """
+    Delete one attendance record (undo a mark), returning to Unmarked.
+
+    Idempotent: deleting a non-existent record succeeds with deleted=false,
+    so retries are safe. Scoped to the authenticated user by both the
+    query filter and RLS (records_delete_own) — a user can never delete
+    another user's attendance.
+
+    Validation is deliberately lighter than the record (POST) endpoint:
+    user enrollment + subject membership only. Schedule state is NOT
+    checked — undo must keep working after timetable edits, and removing
+    a row can never corrupt calculations (it restores the unmarked state).
+    """
+    # 1. Validate user
+    user = _validate_user(db, user_id, get_auth_claims(request))
+    semester_id = user.get("semester_id")
+
+    if not semester_id:
+        raise HTTPException(status_code=400, detail="User is not enrolled in a semester")
+
+    # 2. Load semester context (cached after first call)
+    try:
+        ctx = load_semester_context(db, semester_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Semester not found")
+
+    # 3. Validate subject belongs to this semester (0 DB queries)
+    _validate_subject_from_ctx(ctx, subject_id)
+
+    # 4. Validate date format
+    try:
+        target_date = _date.fromisoformat(date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
+
+    # 5. Delete scoped to the authenticated user
+    result = (
+        db.table("attendance_records")
+        .delete()
+        .eq("user_id", user_id)
+        .eq("subject_id", subject_id)
+        .eq("date", target_date.isoformat())
+        .execute()
+    )
+
+    deleted_rows = result.data or []
+    return {
+        "message": "record deleted" if deleted_rows else "no record found",
+        "deleted": bool(deleted_rows),
+    }
+
+
 @router.get("/records")
 def get_records(
     user_id: str = Depends(get_current_user_id),

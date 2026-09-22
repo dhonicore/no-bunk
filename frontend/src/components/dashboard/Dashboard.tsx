@@ -8,6 +8,7 @@ import {
   fetchSemesterForecast,
   fetchUpcomingForecast,
   recordAttendance,
+  deleteAttendance,
   patchUser,
 } from "../../lib/api";
 import { cn, isoDateString, addDaysISO } from "../../lib/utils";
@@ -25,7 +26,7 @@ import type {
 
 const TARGETS = [75, 80, 85] as const;
 
-type LocalRecord = Record<string, "present" | "absent">;
+type LocalRecord = Record<string, "present" | "absent" | null>;
 
 function joinTodayClasses(
   forecast: TodayForecastResponse,
@@ -46,11 +47,14 @@ function joinTodayClasses(
       status: "danger" as const,
     };
 
-    // Local optimism wins while present; fresh server state clears it
-    // (see arrival effect below), so corrections show immediately yet can
-    // never get stuck disagreeing with the backend. Values are never
-    // invented — only tapped (optimistic) or POST-confirmed states.
-    const recordedStatus = local[c.subject_id] ?? c.recorded_status ?? null;
+    // Local optimism wins while its key exists (a null value is an
+    // explicit undo marker, NOT missing data — hence the hasOwn check
+    // instead of ??). Entries are cleared only on failure revert or day
+    // change, so corrections show immediately yet converge on the server.
+    // Values are never invented — only tapped, confirmed, or undone states.
+    const recordedStatus = Object.hasOwn(local, c.subject_id)
+      ? local[c.subject_id]
+      : (c.recorded_status ?? null);
     const canBunk =
       recordedStatus === "present"
         ? true
@@ -105,6 +109,9 @@ export function Dashboard() {
       : 0;
 
   const [recordingId, setRecordingId] = useState<string | null>(null);
+  // Subjects with an in-flight undo (DELETE). Separate from recordingId
+  // so the status line can say "Undoing…" instead of "Saving…".
+  const [undoIds, setUndoIds] = useState<Record<string, true>>({});
   const [recordError, setRecordError] = useState<string | null>(null);
   // Last locally-known record per subject: set optimistically on tap,
   // kept after POST success, cleared on failure or day rollover. Server
@@ -278,6 +285,53 @@ export function Dashboard() {
       }
     },
     [today, soundOn, dashQuery, todayQuery],
+  );
+
+  const handleUndo = useCallback(
+    async (subjectId: string) => {
+      if (!today || recordingId === subjectId) return;
+      // Previous confirmed value comes from the server: a failed DELETE
+      // leaves it untouched, so reverting is just dropping local state.
+      const prevStatus =
+        today.classes.find((c) => c.subject_id === subjectId)?.recorded_status ?? null;
+      if (!prevStatus) return;
+      if (soundOn) primeAudio();
+      // Optimistic unmark: null-valued key (see hasOwn merge above).
+      setLocalRecords((prev) => ({ ...prev, [subjectId]: null }));
+      setUndoIds((prev) => ({ ...prev, [subjectId]: true }));
+      setRecordingId(subjectId);
+      setRecordError(null);
+
+      try {
+        await deleteAttendance(subjectId, today.date);
+        if (soundOn) {
+          playConfirm();
+          vibrateTick();
+        }
+        invalidateCache("dashboard");
+        invalidateCache("today-forecast");
+        dashQuery.refetch();
+        todayQuery.refetch();
+      } catch (err) {
+        console.error("Failed to undo attendance:", err);
+        setLocalRecords((prev) => {
+          const next = { ...prev };
+          delete next[subjectId];
+          return next;
+        });
+        setRecordError("Couldn't undo. Try again.");
+        dashQuery.refetch();
+        todayQuery.refetch();
+      } finally {
+        setUndoIds((prev) => {
+          const next = { ...prev };
+          delete next[subjectId];
+          return next;
+        });
+        setRecordingId(null);
+      }
+    },
+    [today, recordingId, soundOn, dashQuery, todayQuery],
   );
 
   if (loading && !dash) {
@@ -490,7 +544,9 @@ export function Dashboard() {
                 classItem={classItem}
                 index={index}
                 isRecording={recordingId === classItem.subject.id}
+                undoing={undoIds[classItem.subject.id] === true}
                 onRecord={handleRecord}
+                onUndo={handleUndo}
               />
             ))}
           </div>

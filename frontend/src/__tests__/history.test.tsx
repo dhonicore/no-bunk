@@ -11,6 +11,7 @@ import {
   fetchSemesterForecast,
   fetchUpcomingForecast,
   recordAttendance,
+  deleteAttendance,
   patchUser,
 } from '../lib/api';
 import { invalidateCache } from '../lib/useCachedQuery';
@@ -21,6 +22,7 @@ vi.mock('../lib/api', () => ({
   fetchSemesterForecast: vi.fn(),
   fetchUpcomingForecast: vi.fn(),
   recordAttendance: vi.fn(),
+  deleteAttendance: vi.fn(),
   patchUser: vi.fn(),
 }));
 
@@ -220,6 +222,7 @@ beforeEach(() => {
   vi.mocked(fetchUpcomingForecast).mockResolvedValue({ days: [] } as never);
   vi.mocked(patchUser).mockResolvedValue(undefined);
   vi.mocked(recordAttendance).mockResolvedValue(undefined);
+  vi.mocked(deleteAttendance).mockResolvedValue({ message: 'record deleted', deleted: true });
 });
 
 describe('attendance history', () => {
@@ -473,46 +476,46 @@ describe('attendance history', () => {
   });
 });
 
-describe('multi-session days share one record', () => {
-  // Friday double-Java (08:00 + 11:20, same subject_id): the engine emits
-  // two sessions but records are keyed (user, subject, date), so History
-  // shows ONE markable row — marking one session can never silently flip
-  // another, because there is no second control.
-  function fridayFixture() {
-    return dayFixture('2026-09-18', {
-      classes: [
-        {
-          subject_id: 'java',
-          subject_name: 'Java',
-          is_lab: false,
-          start_time: '08:00',
-          end_time: '09:00',
-          room: 'Room 301',
-          batch: null,
-          recorded_status: null,
-          current_percentage: 0,
-          after_skip_percentage: 0,
-          can_bunk_today: false,
-          reason: 'x',
-        },
-        {
-          subject_id: 'java',
-          subject_name: 'Java',
-          is_lab: false,
-          start_time: '11:20',
-          end_time: '12:20',
-          room: 'Room 301',
-          batch: null,
-          recorded_status: null,
-          current_percentage: 0,
-          after_skip_percentage: 0,
-          can_bunk_today: false,
-          reason: 'x',
-        },
-      ],
-    });
-  }
+// Friday double-Java (08:00 + 11:20, same subject_id): the engine emits
+// two sessions but records are keyed (user, subject, date), so History
+// shows ONE markable row — marking one session can never silently flip
+// another, because there is no second control.
+function fridayFixture() {
+  return dayFixture('2026-09-18', {
+    classes: [
+      {
+        subject_id: 'java',
+        subject_name: 'Java',
+        is_lab: false,
+        start_time: '08:00',
+        end_time: '09:00',
+        room: 'Room 301',
+        batch: null,
+        recorded_status: null,
+        current_percentage: 0,
+        after_skip_percentage: 0,
+        can_bunk_today: false,
+        reason: 'x',
+      },
+      {
+        subject_id: 'java',
+        subject_name: 'Java',
+        is_lab: false,
+        start_time: '11:20',
+        end_time: '12:20',
+        room: 'Room 301',
+        batch: null,
+        recorded_status: null,
+        current_percentage: 0,
+        after_skip_percentage: 0,
+        can_bunk_today: false,
+        reason: 'x',
+      },
+    ],
+  });
+}
 
+describe('multi-session days share one record', () => {
   it('groups same-subject sessions into a single markable row', async () => {
     vi.mocked(fetchTodayForecast).mockResolvedValue(fridayFixture() as never);
     renderHistory('/history?date=2026-09-18');
@@ -578,6 +581,151 @@ describe('multi-session days share one record', () => {
         'true',
       ),
     );
+  });
+});
+
+describe('undo marking (toggle off)', () => {
+  function recordedFixture(status: 'present' | 'absent' = 'present') {
+    return dayFixture('2026-09-20', {
+      classes: [
+        {
+          subject_id: 'ddco',
+          subject_name: 'DDCO',
+          is_lab: false,
+          start_time: '08:00',
+          end_time: '09:00',
+          room: 'Room 301',
+          batch: null,
+          recorded_status: status,
+          current_percentage: 100,
+          after_skip_percentage: 90,
+          can_bunk_today: true,
+          reason: 'y',
+        },
+      ],
+    });
+  }
+
+  it('clicking active Present undoes the mark via DELETE', async () => {
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    // Seed a confirmed present record through the UI first.
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present DDCO' }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Present DDCO' }),
+      ).toHaveAttribute('aria-pressed', 'true'),
+    );
+
+    // Tapping the active status undoes it: single DELETE, back to Unmarked.
+    fireEvent.click(screen.getByRole('button', { name: 'Present DDCO' }));
+    await waitFor(() =>
+      expect(vi.mocked(deleteAttendance)).toHaveBeenCalledWith(
+        'ddco',
+        '2026-09-20',
+      ),
+    );
+    expect(vi.mocked(deleteAttendance)).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByText('Unmarked')).toBeInTheDocument());
+    expect(
+      screen.getByRole('button', { name: 'Present DDCO' }),
+    ).toHaveAttribute('aria-pressed', 'false');
+    expect(
+      screen.getByRole('button', { name: 'Absent DDCO' }),
+    ).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('clicking active Absent undoes the mark', async () => {
+    vi.mocked(fetchTodayForecast).mockResolvedValue(recordedFixture('absent') as never);
+    // Start from a server-confirmed absent record (no local state).
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Absent DDCO' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Absent DDCO' }));
+
+    await waitFor(() =>
+      expect(vi.mocked(deleteAttendance)).toHaveBeenCalledWith(
+        'ddco',
+        '2026-09-20',
+      ),
+    );
+    await waitFor(() => expect(screen.getByText('Unmarked')).toBeInTheDocument());
+    expect(vi.mocked(recordAttendance)).not.toHaveBeenCalled();
+  });
+
+  it('failed undo restores the confirmed status without false success', async () => {
+    vi.mocked(deleteAttendance).mockRejectedValueOnce(new Error('offline'));
+    vi.mocked(fetchTodayForecast).mockResolvedValue(recordedFixture('absent') as never);
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Absent DDCO' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Absent DDCO' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't undo. Try again."),
+    );
+    // Recorded state restored; no unmarked UI shown.
+    expect(screen.getByRole('button', { name: 'Absent DDCO' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.queryByText('Unmarked')).not.toBeInTheDocument();
+    expect(vi.mocked(recordAttendance)).not.toHaveBeenCalled();
+  });
+
+  it('undo on a grouped multi-session row deletes the single shared record', async () => {
+    vi.mocked(fetchTodayForecast).mockResolvedValue(fridayFixture() as never);
+    renderHistory('/history?date=2026-09-18');
+
+    await waitFor(() => expect(screen.getByText('Java')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present Java' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Present Java' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    );
+
+    // Undo issues exactly one DELETE for the shared record; both session
+    // lines remain visible under the single Unmarked state.
+    fireEvent.click(screen.getByRole('button', { name: 'Present Java' }));
+    await waitFor(() =>
+      expect(vi.mocked(deleteAttendance)).toHaveBeenCalledWith(
+        'java',
+        '2026-09-18',
+      ),
+    );
+    expect(vi.mocked(deleteAttendance)).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByText('Unmarked')).toBeInTheDocument());
+    expect(screen.getByText(/8 AM–9 AM · Room 301/)).toBeInTheDocument();
+    expect(screen.getByText(/11:20 AM–12:20 PM · Room 301/)).toBeInTheDocument();
+  });
+
+  it('unmarked rows never issue DELETE (mark path unchanged)', async () => {
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Absent DDCO' }));
+
+    await waitFor(() =>
+      expect(vi.mocked(recordAttendance)).toHaveBeenCalledWith(
+        'ddco',
+        '2026-09-20',
+        'absent',
+      ),
+    );
+    expect(vi.mocked(deleteAttendance)).not.toHaveBeenCalled();
   });
 });
 

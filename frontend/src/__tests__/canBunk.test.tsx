@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { TodayClassCard } from '../components/dashboard/TodayClassCard';
 import type { TodayClass, SubjectAttendance, TodayForecastClass } from '../types';
 
@@ -167,6 +167,64 @@ describe('TodayClassCard rendering', () => {
     );
     renderCard(cls);
     expect(screen.getByText('You need to attend this class')).toBeInTheDocument();
+  });
+
+  it('recorded verdict is static without an undo handler', () => {
+    const cls = makeClass(
+      { attended: 18, total: 20, safeBunks: 1 },
+      { can_bunk_today: true, recorded_status: 'present' },
+    );
+    renderCard(cls);
+    expect(screen.getByText('Present today')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Undo/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('recorded verdict is tappable to undo when a handler is provided', () => {
+    const onUndo = vi.fn();
+    const cls = makeClass(
+      { attended: 18, total: 20, safeBunks: 1 },
+      { can_bunk_today: true, recorded_status: 'present' },
+    );
+    render(
+      <TodayClassCard
+        classItem={cls}
+        index={0}
+        isRecording={false}
+        onRecord={() => {}}
+        onUndo={onUndo}
+      />,
+    );
+    const undo = screen.getByRole('button', {
+      name: 'Undo present marking for DSA',
+    });
+    expect(screen.getByText('Present today')).toBeInTheDocument();
+    fireEvent.click(undo);
+    expect(onUndo).toHaveBeenCalledTimes(1);
+    expect(onUndo).toHaveBeenCalledWith('subj-1');
+  });
+
+  it('undo affordance is absent while unrecorded', () => {
+    const onUndo = vi.fn();
+    const cls = makeClass(
+      { attended: 18, total: 20, safeBunks: 1 },
+      { can_bunk_today: true },
+    );
+    render(
+      <TodayClassCard
+        classItem={cls}
+        index={0}
+        isRecording={false}
+        onRecord={() => {}}
+        onUndo={onUndo}
+      />,
+    );
+    expect(
+      screen.queryByRole('button', { name: /Undo/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('Present')).toBeInTheDocument();
+    expect(screen.getByText('Absent')).toBeInTheDocument();
   });
 
   it('borderline subject with a safe verdict gets amber treatment, not green', () => {
