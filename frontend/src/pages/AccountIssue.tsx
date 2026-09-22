@@ -38,11 +38,11 @@ export function AccountIssue() {
         <div className="flex gap-3">
           <button
             onClick={() => window.location.reload()}
-            className="nb-btn nb-btn-primary flex-1 py-3 text-[13px] font-bold"
+            className="nb-btn nb-focusable nb-btn-primary flex-1 py-3 text-[13px] font-bold"
           >
             Try again
           </button>
-          <button onClick={logout} className="nb-btn flex-1 py-3 text-[13px]">
+          <button onClick={logout} className="nb-btn nb-focusable flex-1 py-3 text-[13px]">
             Sign out
           </button>
         </div>

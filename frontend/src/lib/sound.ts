@@ -67,6 +67,31 @@ export function primeAudio(): void {
   }
 }
 
+/**
+ * Restrained haptic tick on successful saves. Progressive enhancement:
+ * no-ops where unsupported (notably iOS Safari), skipped under
+ * prefers-reduced-motion, and always paired with visual confirmation.
+ * Call only alongside playConfirm so the two never diverge.
+ */
+export function vibrateTick(): void {
+  try {
+    if (typeof window === "undefined" || typeof navigator === "undefined") return;
+    if (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+    const vibrate =
+      (navigator as Navigator & { vibrate?: (pattern: number[]) => boolean })
+        .vibrate;
+    if (typeof vibrate !== "function") return;
+    vibrate.call(navigator, [12]);
+  } catch {
+    /* Haptics must never break the UI. */
+  }
+}
+
 /** Soft 90ms tactile tick. Never throws; never plays without a saved action. */
 export function playConfirm(): void {
   try {

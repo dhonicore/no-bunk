@@ -9,7 +9,7 @@ import {
 } from '@testing-library/react';
 import { AuthProvider } from '../lib/auth';
 import { Profile } from '../pages/Profile';
-import { useSoundEnabled, playConfirm, primeAudio } from '../lib/sound';
+import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from '../lib/sound';
 import { invalidateCache } from '../lib/useCachedQuery';
 
 vi.mock('../lib/supabase', () => ({
@@ -131,6 +131,50 @@ describe('sound preference', () => {
     expect(ctx.resume).toHaveBeenCalled();
   });
 
+  it('vibrateTick vibrates briefly when supported', () => {
+    const vibrate = vi.fn(() => true);
+    Object.defineProperty(window.navigator, 'vibrate', {
+      value: vibrate,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      vibrateTick();
+      expect(vibrate).toHaveBeenCalledWith([12]);
+    } finally {
+      delete (window.navigator as unknown as Record<string, unknown>).vibrate;
+    }
+  });
+
+  it('vibrateTick never throws without support', () => {
+    expect(() => vibrateTick()).not.toThrow();
+  });
+
+  it('vibrateTick skips under reduced motion', () => {
+    const vibrate = vi.fn(() => true);
+    Object.defineProperty(window.navigator, 'vibrate', {
+      value: vibrate,
+      configurable: true,
+      writable: true,
+    });
+    const hadMatchMedia = 'matchMedia' in window;
+    const origMatchMedia = (window as unknown as Record<string, unknown>).matchMedia;
+    (window as unknown as Record<string, unknown>).matchMedia = vi.fn(() => ({
+      matches: true,
+    }));
+    try {
+      vibrateTick();
+      expect(vibrate).not.toHaveBeenCalled();
+    } finally {
+      if (!hadMatchMedia) {
+        delete (window as unknown as Record<string, unknown>).matchMedia;
+      } else {
+        (window as unknown as Record<string, unknown>).matchMedia = origMatchMedia;
+      }
+      delete (window.navigator as unknown as Record<string, unknown>).vibrate;
+    }
+  });
+
   it('profile toggle controls the preference', async () => {
     render(
       <AuthProvider>
@@ -139,7 +183,7 @@ describe('sound preference', () => {
     );
 
     const toggle = await waitFor(() =>
-      screen.getByRole('switch', { name: 'Sound effects' }),
+      screen.getByRole('switch', { name: 'Sound and haptics' }),
     );
     expect(toggle).toHaveAttribute('aria-checked', 'false');
 
@@ -150,5 +194,29 @@ describe('sound preference', () => {
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-checked', 'false');
     expect(localStorage.getItem('nobunk:sound')).toBe('off');
+  });
+
+  it('switch knob keeps an explicit origin and constant track border', async () => {
+    // Regression: the knob once relied on implicit static positioning,
+    // which centers inside a button and pushed it past the frame when on.
+    render(
+      <AuthProvider>
+        <Profile />
+      </AuthProvider>,
+    );
+
+    const toggle = await waitFor(() =>
+      screen.getByRole('switch', { name: 'Sound and haptics' }),
+    );
+    const knob = toggle.querySelector('span');
+    expect(knob).not.toBeNull();
+    expect(knob!.className).toMatch(/(^|\s)left-0(\s|$)/);
+    // Border present in both states so the content box never shifts.
+    expect(toggle.className).toMatch('border');
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(toggle.className).toMatch('border');
+    expect(knob!.className).toMatch(/(^|\s)left-0(\s|$)/);
   });
 });

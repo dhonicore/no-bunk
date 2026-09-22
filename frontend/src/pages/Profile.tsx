@@ -2,7 +2,7 @@ import { useState, useCallback } from "react";
 import { useAuth } from "../lib/auth";
 import { patchUser } from "../lib/api";
 import { cn } from "../lib/utils";
-import { useSoundEnabled } from "../lib/sound";
+import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../lib/sound";
 import { invalidateCache } from "../lib/useCachedQuery";
 
 const TARGETS = [75, 80, 85] as const;
@@ -21,12 +21,17 @@ export function Profile() {
       // the Dashboard behavior, and reverts if the save fails.
       const current = pendingTarget ?? user?.attendance_target;
       if (!user || savingTarget || target === current) return;
+      if (soundOn) primeAudio();
       setPendingTarget(target);
       setSavingTarget(true);
       setTargetError(null);
       try {
         await patchUser({ attendance_target: target });
         setAttendanceTarget(target);
+        if (soundOn) {
+          playConfirm();
+          vibrateTick();
+        }
         invalidateCache("dashboard");
         invalidateCache("today-forecast");
         invalidateCache("semester-forecast");
@@ -38,7 +43,7 @@ export function Profile() {
         setSavingTarget(false);
       }
     },
-    [user, savingTarget, pendingTarget, setAttendanceTarget],
+    [user, savingTarget, pendingTarget, soundOn, setAttendanceTarget],
   );
 
   const handleLogout = async () => {
@@ -129,33 +134,40 @@ export function Profile() {
           )}
         </div>
 
-        {/* Sound effects — opt-in, per-device, visual feedback always stays */}
+        {/* Sound & haptics — opt-in, per-device, visual feedback always stays.
+            Vibration fires only alongside the tick, on successful saves. */}
         <div className="nb-card-static px-5 py-4">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider mb-1">
-                Sound effects
+                Sound &amp; haptics
               </div>
               <div className="text-[13px] text-ink-muted">
-                Soft tick on save
+                Tick and vibration on save
               </div>
             </div>
             <button
               type="button"
               role="switch"
               aria-checked={soundOn}
-              aria-label="Sound effects"
+              aria-label="Sound and haptics"
               onClick={() => setSoundOn(!soundOn)}
               className={cn(
-                "nb-pressable nb-focusable relative h-6 w-11 flex-shrink-0 rounded-full",
-                soundOn ? "bg-ink" : "bg-surface-elevated border border-border",
+                // Border is constant in both states so the content box
+                // never shifts; only its color changes.
+                "nb-pressable nb-focusable relative h-6 w-11 flex-shrink-0 rounded-full border",
+                soundOn ? "bg-ink border-transparent" : "bg-surface-elevated border-border",
               )}
             >
               <span
                 aria-hidden="true"
                 className={cn(
-                  "absolute top-0.5 h-5 w-5 rounded-full transition-transform duration-150",
-                  soundOn ? "translate-x-[22px] bg-bg" : "translate-x-0.5 bg-ink-faint",
+                  // Explicit left/top origin: the previous version relied on
+                  // the implicit static position, which centers inside a
+                  // button and pushed the knob past the frame when on.
+                  // Travel is 20px for symmetric 2px insets in both states.
+                  "absolute left-0 top-1/2 h-5 w-5 -translate-y-1/2 rounded-full transition-transform duration-150",
+                  soundOn ? "translate-x-5 bg-bg" : "translate-x-0.5 bg-ink-faint",
                 )}
               />
             </button>

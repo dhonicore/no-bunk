@@ -9,7 +9,7 @@ import {
   patchUser,
 } from "../../lib/api";
 import { cn } from "../../lib/utils";
-import { useSoundEnabled, playConfirm, primeAudio } from "../../lib/sound";
+import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../../lib/sound";
 import { useCachedQuery, invalidateCache } from "../../lib/useCachedQuery";
 import { Header } from "./Header";
 import { TodayClassCard } from "./TodayClassCard";
@@ -23,10 +23,13 @@ import type {
 
 const TARGETS = [75, 80, 85] as const;
 
+type LocalRecord = Record<string, "present" | "absent">;
+
 function joinTodayClasses(
   forecast: TodayForecastResponse,
   subjects: SubjectAttendance[],
-  target: number
+  target: number,
+  local: LocalRecord = {},
 ): TodayClass[] {
   return forecast.classes.map((c, i) => {
     const subj = subjects.find((s) => s.id === c.subject_id) ?? {
@@ -41,7 +44,10 @@ function joinTodayClasses(
       status: "danger" as const,
     };
 
-    const recordedStatus = c.recorded_status;
+    // Server state wins; locally confirmed or in-flight records fill the
+    // gap until the refetch lands. Never invented — only values the user
+    // tapped (optimistic) or the server confirmed (POST succeeded).
+    const recordedStatus = c.recorded_status ?? local[c.subject_id] ?? null;
     const canBunk =
       recordedStatus === "present"
         ? true
@@ -78,6 +84,10 @@ export function Dashboard() {
 
   const [recordingId, setRecordingId] = useState<string | null>(null);
   const [recordError, setRecordError] = useState<string | null>(null);
+  // Last locally-known record per subject: set optimistically on tap,
+  // kept after POST success, cleared on failure or day rollover. Server
+  // data always takes precedence when present.
+  const [localRecords, setLocalRecords] = useState<LocalRecord>({});
   const [pendingTarget, setPendingTarget] = useState<number | null>(null);
   const [savingTarget, setSavingTarget] = useState(false);
   const [targetError, setTargetError] = useState<string | null>(null);
@@ -143,13 +153,19 @@ export function Dashboard() {
           ? "borderline"
           : "safe";
 
+  // Optimism from a previous day must never leak into a new day.
+  const todayDate = today?.date;
+  useEffect(() => {
+    setLocalRecords({});
+  }, [todayDate]);
+
   // Single memo keyed on the effective target — previously this was
   // computed twice per render (once with dash.target, once with the
   // effective target), producing a fresh array identity every render.
   const displayTodayClasses = useMemo(() => {
     if (!today || !dash) return [];
-    return joinTodayClasses(today, dash.subjects, effectiveTarget);
-  }, [today, dash, effectiveTarget]);
+    return joinTodayClasses(today, dash.subjects, effectiveTarget, localRecords);
+  }, [today, dash, effectiveTarget, localRecords]);
 
   const semesterSubjects = useMemo(() => semester?.subjects ?? [], [semester]);
 
@@ -165,7 +181,10 @@ export function Dashboard() {
       try {
         await patchUser({ attendance_target: target });
         setAttendanceTarget(target);
-        if (soundOn) playConfirm();
+        if (soundOn) {
+          playConfirm();
+          vibrateTick();
+        }
         // Invalidate all caches that depend on attendance_target
         invalidateCache("dashboard");
         invalidateCache("today-forecast");
@@ -191,19 +210,37 @@ export function Dashboard() {
     async (subjectId: string, status: "present" | "absent") => {
       if (!today) return;
       if (soundOn) primeAudio();
+      // Acknowledge immediately: the card flips to the tapped state with
+      // a "Saving…" marker. Confirmation (checkmark) only appears after
+      // the POST succeeds; failure reverts to server state with an error.
+      // The tapped card's buttons stay disabled while its request is in
+      // flight, so duplicate submissions are impossible from the UI.
+      setLocalRecords((prev) => ({ ...prev, [subjectId]: status }));
       setRecordingId(subjectId);
       setRecordError(null);
 
       try {
         await recordAttendance(subjectId, today.date, status);
-        if (soundOn) playConfirm();
+        if (soundOn) {
+          playConfirm();
+          vibrateTick();
+        }
         invalidateCache("dashboard");
         invalidateCache("today-forecast");
         dashQuery.refetch();
         todayQuery.refetch();
       } catch (err) {
         console.error("Failed to record attendance:", err);
+        setLocalRecords((prev) => {
+          const next = { ...prev };
+          delete next[subjectId];
+          return next;
+        });
         setRecordError("Couldn't save attendance. Try again.");
+        // Resync: the server may hold a record this failed tap didn't
+        // create (e.g. an earlier success whose refetch never landed).
+        dashQuery.refetch();
+        todayQuery.refetch();
       } finally {
         setRecordingId(null);
       }
@@ -259,7 +296,7 @@ export function Dashboard() {
           </p>
           <button
             onClick={() => window.location.reload()}
-            className="nb-btn nb-btn-primary py-2.5 px-6 text-[13px]"
+            className="nb-btn nb-focusable nb-btn-primary py-2.5 px-6 text-[13px]"
           >
             Retry
           </button>

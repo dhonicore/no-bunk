@@ -6,7 +6,9 @@ const linkClass = ({ isActive }: { isActive: boolean }) =>
   cn(
     "flex flex-col items-center gap-0.5 px-4 py-1.5 rounded-lg",
     "nb-pressable nb-focusable",
-    isActive ? "text-ink" : "text-ink-faint"
+    // Active tab gets a filled pill, not just brighter text: the previous
+    // ink-vs-faint distinction relied on a contrast-failing gray.
+    isActive ? "text-ink bg-surface-elevated" : "text-ink-faint"
   );
 
 export function BottomNav() {

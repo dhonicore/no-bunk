@@ -318,10 +318,11 @@ function ProfileStep({
               <button
                 key={t}
                 onClick={() => onChange("attendanceTarget", t)}
+                aria-pressed={profile.attendanceTarget === t}
                 className={
                   profile.attendanceTarget === t
-                    ? "flex-1 py-2.5 text-[13px] font-semibold rounded-lg bg-ink text-bg"
-                    : "flex-1 py-2.5 text-[13px] font-semibold rounded-lg bg-surface-elevated text-ink-faint hover:text-ink"
+                    ? "nb-pressable nb-focusable flex-1 py-2.5 text-[13px] font-semibold rounded-lg bg-ink text-bg"
+                    : "nb-pressable nb-focusable flex-1 py-2.5 text-[13px] font-semibold rounded-lg bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted"
                 }
               >
                 {t}%
@@ -337,7 +338,7 @@ function ProfileStep({
       <div className="mt-auto pt-8">
         <button
           onClick={onContinue}
-          className="nb-btn nb-btn-primary w-full py-3.5 text-[14px] font-bold"
+          className="nb-btn nb-focusable nb-btn-primary w-full py-3.5 text-[14px] font-bold"
         >
           Continue
         </button>
@@ -498,14 +499,14 @@ function AttendanceStep({
         <div className="max-w-lg mx-auto w-full flex gap-3">
           <button
             onClick={onBack}
-            className="nb-btn flex-1 py-3 text-[13px]"
+            className="nb-btn nb-focusable flex-1 py-3 text-[13px]"
           >
             Back
           </button>
           <button
             onClick={onContinue}
             disabled={!canContinue}
-            className="nb-btn nb-btn-primary flex-1 py-3.5 text-[14px] font-bold disabled:opacity-40 disabled:pointer-events-none"
+            className="nb-btn nb-focusable nb-btn-primary flex-1 py-3.5 text-[14px] font-bold disabled:opacity-40 disabled:pointer-events-none"
           >
             Continue
           </button>
@@ -585,14 +586,14 @@ function ReadyStep({
         <button
           onClick={onBack}
           disabled={submitting}
-          className="nb-btn flex-1 py-3 text-[13px] disabled:opacity-40"
+          className="nb-btn nb-focusable flex-1 py-3 text-[13px] disabled:opacity-40"
         >
           Back
         </button>
         <button
           onClick={onFinish}
           disabled={submitting}
-          className="nb-btn nb-btn-primary flex-1 py-3.5 text-[14px] font-bold disabled:opacity-40 disabled:pointer-events-none"
+          className="nb-btn nb-focusable nb-btn-primary flex-1 py-3.5 text-[14px] font-bold disabled:opacity-40 disabled:pointer-events-none"
         >
           {submitting ? "Saving..." : "Get Started"}
         </button>

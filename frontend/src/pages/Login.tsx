@@ -15,7 +15,7 @@ export function Login() {
 
         <button
           onClick={() => login()}
-          className="nb-btn nb-btn-primary w-full py-3.5 text-[14px] font-bold"
+          className="nb-btn nb-focusable nb-btn-primary w-full py-3.5 text-[14px] font-bold"
         >
           Continue with Google
         </button>

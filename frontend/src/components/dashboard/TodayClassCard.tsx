@@ -66,16 +66,25 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
             )}
           </div>
 
-          {/* Decision message — the focal point. A check confirms a
-              saved record for both Present and Absent; the color keeps
-              their meanings distinct. */}
-          <div className={cn("text-[14px] font-semibold mb-3 flex items-center gap-1.5", decisionColor)}>
-            {isRecorded && <Check size={15} strokeWidth={2.5} aria-hidden="true" />}
-            {decision.text}
-          </div>
+          {/* Decision message — the focal point. While saving, the tapped
+              choice shows neutrally marked as unconfirmed; only a
+              successful save earns the colored checkmark. */}
+          {isRecording ? (
+            <div role="status" className="text-[14px] font-semibold mb-3 flex items-center gap-1.5 text-ink-faint">
+              <span className="h-1.5 w-1.5 rounded-full bg-ink-muted animate-pulse flex-shrink-0" />
+              {decision.text} · Saving…
+            </div>
+          ) : (
+            <div className={cn("text-[14px] font-semibold mb-3 flex items-center gap-1.5", decisionColor)}>
+              {isRecorded && <Check size={15} strokeWidth={2.5} aria-hidden="true" />}
+              {decision.text}
+            </div>
+          )}
 
-          {/* Bottom: Numbers + Action */}
-          <div className="flex items-center justify-between gap-3">
+          {/* Bottom: Numbers + Action. Buttons stack full-width below the
+              sm breakpoint: side-by-side overflows 320px viewports, and
+              full-width targets are easier to hit with a thumb. */}
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-baseline gap-2">
               <span className="text-[22px] font-bold tracking-[-0.02em] text-ink tabular-nums">
                 {subject.percentage}
@@ -86,19 +95,22 @@ export function TodayClassCard({ classItem, index, isRecording, onRecord }: Toda
               </span>
             </div>
 
-            {!isRecorded ? (
-              <div className="flex items-center gap-2">
+            {/* While saving, the buttons stay in place (disabled) so the
+                layout never shifts and no stale bunk count is shown as
+                current; the decision line above carries the pending state. */}
+            {!isRecorded || isRecording ? (
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
                 <button
                   onClick={() => onRecord(subject.id, "present")}
                   disabled={isRecording}
-                  className="nb-pressable nb-focusable min-w-20 px-4 py-2 text-center text-[12px] font-semibold rounded-lg bg-safe/15 text-safe hover:bg-safe/25 disabled:opacity-40 disabled:pointer-events-none"
+                  className="nb-pressable nb-focusable min-w-20 px-4 py-2.5 sm:py-2 text-center text-[13px] font-semibold rounded-lg bg-safe/15 text-safe hover:bg-safe/25 disabled:opacity-40 disabled:pointer-events-none"
                 >
                   {isRecording ? "..." : "Present"}
                 </button>
                 <button
                   onClick={() => onRecord(subject.id, "absent")}
                   disabled={isRecording}
-                  className="nb-pressable nb-focusable min-w-20 px-4 py-2 text-center text-[12px] font-semibold rounded-lg bg-danger/12 text-danger hover:bg-danger/20 disabled:opacity-40 disabled:pointer-events-none"
+                  className="nb-pressable nb-focusable min-w-20 px-4 py-2.5 sm:py-2 text-center text-[13px] font-semibold rounded-lg bg-danger/12 text-danger hover:bg-danger/20 disabled:opacity-40 disabled:pointer-events-none"
                 >
                   {isRecording ? "..." : "Absent"}
                 </button>

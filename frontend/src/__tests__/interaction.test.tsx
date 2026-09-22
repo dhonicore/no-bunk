@@ -14,7 +14,7 @@ import {
   recordAttendance,
   patchUser,
 } from '../lib/api';
-import { useSoundEnabled, playConfirm, primeAudio } from '../lib/sound';
+import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from '../lib/sound';
 import { invalidateCache } from '../lib/useCachedQuery';
 
 // NB: vi.clearAllMocks() does not reset mockReturnValue overrides, so the
@@ -34,6 +34,7 @@ vi.mock('../lib/sound', () => ({
   useSoundEnabled: vi.fn(() => [false, vi.fn()]),
   playConfirm: vi.fn(),
   primeAudio: vi.fn(),
+  vibrateTick: vi.fn(),
 }));
 
 vi.mock('../lib/supabase', () => ({
@@ -254,7 +255,55 @@ describe('interaction feedback', () => {
     );
     // Failed saves stay silent and leave the unrecorded state untouched.
     expect(vi.mocked(playConfirm)).not.toHaveBeenCalled();
+    expect(vi.mocked(vibrateTick)).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Present' })).toBeInTheDocument();
+  });
+
+  it('acknowledges the tap immediately with an unconfirmed saving state', async () => {
+    let resolvePost!: () => void;
+    vi.mocked(recordAttendance).mockImplementation(
+      () => new Promise<void>((resolve) => { resolvePost = resolve; }),
+    );
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present' }));
+
+    // Immediate: optimistic choice shown neutrally as unconfirmed, and the
+    // tapped card's buttons lock while its request is in flight.
+    const saving = await screen.findByRole('status');
+    expect(saving).toHaveTextContent('Present today · Saving…');
+    const savingButtons = screen.getAllByRole('button', { name: '...' });
+    expect(savingButtons).toHaveLength(2);
+    savingButtons.forEach((b) => expect(b).toBeDisabled());
+    expect(vi.mocked(recordAttendance)).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Present today')).not.toBeInTheDocument();
+
+    resolvePost();
+    await waitFor(() =>
+      expect(screen.getByText('Present today')).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/Saving…/)).not.toBeInTheDocument();
+  });
+
+  it('failed save reverts the optimistic state without false success', async () => {
+    vi.mocked(recordAttendance).mockRejectedValueOnce(new Error('network down'));
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        "Couldn't save attendance. Try again.",
+      ),
+    );
+    // Reverted: action buttons back, no confirmed success shown.
+    expect(screen.getByRole('button', { name: 'Present' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Absent' })).toBeInTheDocument();
+    expect(screen.queryByText('Present today')).not.toBeInTheDocument();
+    expect(vi.mocked(playConfirm)).not.toHaveBeenCalled();
+    expect(vi.mocked(vibrateTick)).not.toHaveBeenCalled();
   });
 
   it('target change shows updating state until the fresh forecast lands', async () => {
@@ -392,6 +441,7 @@ describe('interaction feedback', () => {
     expect(vi.mocked(primeAudio)).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
     expect(vi.mocked(playConfirm)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(vibrateTick)).toHaveBeenCalledTimes(1);
   });
 
   it('stays silent when sound is off', async () => {
@@ -404,6 +454,7 @@ describe('interaction feedback', () => {
     await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
     expect(vi.mocked(playConfirm)).not.toHaveBeenCalled();
     expect(vi.mocked(primeAudio)).not.toHaveBeenCalled();
+    expect(vi.mocked(vibrateTick)).not.toHaveBeenCalled();
   });
 
   it('plays a confirmation sound when the target save succeeds and sound is on', async () => {
