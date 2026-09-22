@@ -70,7 +70,14 @@ class _FakeTable:
 
         if self._insert_rows is not None:
             self._db.query_count += 1
-            rows.extend(self._insert_rows)
+            for r in self._insert_rows:
+                # Mirror Postgres (id UUID DEFAULT gen_random_uuid()):
+                # routes that read back data[0]["id"] for updates need it.
+                r.setdefault(
+                    "id",
+                    f"fake-{r.get('user_id', '')}-{r.get('subject_id', '')}-{r.get('date', '')}-{len(rows)}",
+                )
+                rows.append(r)
             return SimpleNamespace(data=[dict(r) for r in self._insert_rows])
 
         if self._updates is not None:
@@ -510,6 +517,108 @@ def test_single_record_uses_cached_context():
         # load_semester_context (6 queries) + 1 existing check + 1 insert
         # vs old: 1 subject + 4 schedule + 1 existing + 1 insert = 7 queries
         print(f"  OK  Single record query count: {fake_db.query_count} queries")
+    finally:
+        invalidate_semester_cache()
+        app.dependency_overrides.clear()
+
+
+SUBJECT_JAVA = "subj-java-001"
+FRIDAY_DOUBLE_JAVA = date(2026, 9, 11)  # Friday; seed data has Java twice
+
+
+def _seed_java_double_friday(store):
+    """Mirror the real seed: Java at 08:00 AND 11:20 on Friday (dow=4)."""
+    store.setdefault("subjects", []).append(
+        {"id": SUBJECT_JAVA, "semester_id": SEMESTER_ID, "name": "Java", "is_lab": False}
+    )
+    store.setdefault("timetable_entries", []).extend([
+        {
+            "id": "entry-java-fri-1",
+            "semester_id": SEMESTER_ID,
+            "section": "A",
+            "day_of_week": 4,  # Friday
+            "subject_id": SUBJECT_JAVA,
+            "batch": None,
+            "start_time": "08:00",
+            "end_time": "09:00",
+        },
+        {
+            "id": "entry-java-fri-2",
+            "semester_id": SEMESTER_ID,
+            "section": "A",
+            "day_of_week": 4,  # Friday
+            "subject_id": SUBJECT_JAVA,
+            "batch": None,
+            "start_time": "11:20",
+            "end_time": "12:20",
+        },
+    ])
+
+
+def test_multi_session_day_shares_single_record():
+    """Friday double-Java: engine emits 2 sessions, but records are keyed
+    (user_id, subject_id, date) — exactly one row exists, last write wins.
+
+    This locks the data-model contract the History UI relies on: one
+    markable row per subject per day, so marking can never silently
+    create a second divergent record.
+    """
+    from app.services import attendance as engine
+
+    assert FRIDAY_DOUBLE_JAVA.weekday() == 4
+
+    store = {}
+    _seed_semester(store)
+    _seed_user(store)
+    _seed_subjects(store)
+    _seed_timetable(store)
+    _seed_java_double_friday(store)
+    ctx = _build_context(store)
+
+    sessions = engine.resolve_today_schedule(
+        target_date=FRIDAY_DOUBLE_JAVA,
+        base_day_of_week=4,
+        entries=ctx.entries,
+        holidays=ctx.holidays,
+        overrides=ctx.overrides,
+        section="A",
+        batch="A2",
+        subject_map=ctx.subject_map,
+        blackout_dates=ctx.blackout_dates,
+    )
+    java_sessions = [s for s in sessions if s["subject_id"] == SUBJECT_JAVA]
+    assert len(java_sessions) == 2, (
+        f"Expected 2 Java sessions on Friday, got {len(java_sessions)}"
+    )
+
+    invalidate_semester_cache()
+    fake_db = _FakeDB(store)
+    try:
+        client = _client_for(USER_ID, fake_db)
+
+        r1 = client.post(
+            "/api/attendance/record",
+            json={"subject_id": SUBJECT_JAVA, "date": "2026-09-11", "status": "present"},
+            headers={"Authorization": "Bearer x"},
+        )
+        assert r1.status_code == 200, r1.text
+
+        r2 = client.post(
+            "/api/attendance/record",
+            json={"subject_id": SUBJECT_JAVA, "date": "2026-09-11", "status": "absent"},
+            headers={"Authorization": "Bearer x"},
+        )
+        assert r2.status_code == 200, r2.text
+
+        rows = [
+            r for r in store.get("attendance_records", [])
+            if r["user_id"] == USER_ID
+            and r["subject_id"] == SUBJECT_JAVA
+            and r["date"] == "2026-09-11"
+        ]
+        assert len(rows) == 1, f"Expected exactly 1 record row, got {len(rows)}"
+        assert rows[0]["status"] == "absent"
+        print("  OK  Double-session day shares a single record (last write wins)")
     finally:
         invalidate_semester_cache()
         app.dependency_overrides.clear()

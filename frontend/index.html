@@ -7,6 +7,20 @@
     <meta name="theme-color" content="#0E0E10" />
     <meta name="description" content="NoBunk — Know before you bunk." />
     <title>NoBunk</title>
+    <script>
+      // Apply the stored appearance before first paint (no flash).
+      // Mirrors readStoredTheme()/resolveTheme() in src/lib/theme.tsx.
+      try {
+        var t = localStorage.getItem("nobunk:theme") || "dark";
+        var light =
+          t === "light" ||
+          (t === "system" &&
+            window.matchMedia("(prefers-color-scheme: light)").matches);
+        document.documentElement.dataset.theme = light ? "light" : "dark";
+      } catch (e) {
+        document.documentElement.dataset.theme = "dark";
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

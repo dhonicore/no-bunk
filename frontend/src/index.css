@@ -3,27 +3,80 @@
 @import "@fontsource/inter/latin-500.css";
 @import "@fontsource/inter/latin-600.css";
 @import "@fontsource/inter/latin-700.css";
+@import "@fontsource/geist-sans/latin-400.css";
+@import "@fontsource/geist-sans/latin-500.css";
+@import "@fontsource/geist-sans/latin-600.css";
+@import "@fontsource/geist-sans/latin-700.css";
+
+/* ── Theme palettes ──────────────────────────────────────────
+   Dark is the original NoBunk identity, preserved exactly. Light is a
+   deliberate warm-paper Neo-Brutalist theme — not an inversion: pure
+   white cards with harder borders, darkened status hues for contrast,
+   and the same ink-button selected language. */
+
+:root,
+:root[data-theme="dark"] {
+  --nb-bg: #0E0E10;
+  --nb-surface: #1C1C1E;
+  --nb-surface-elevated: #2C2C2E;
+  --nb-ink: #F5F5F7;
+  --nb-ink-muted: #8E8E93;
+  --nb-ink-faint: #85858C;
+  --nb-border: rgba(255, 255, 255, 0.06);
+  --nb-border-soft: rgba(255, 255, 255, 0.04);
+  --nb-safe: #30D158;
+  --nb-safe-dim: rgba(48, 209, 88, 0.15);
+  --nb-danger: #FF453A;
+  --nb-danger-dim: rgba(255, 69, 58, 0.12);
+  --nb-warn: #FFD60A;
+  --nb-warn-dim: rgba(255, 214, 10, 0.15);
+  --nb-nav-bg: rgba(14, 14, 16, 0.85);
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --nb-bg: #F4F2ED;
+  --nb-surface: #FFFFFF;
+  --nb-surface-elevated: #E9E7E0;
+  --nb-ink: #17171C;
+  --nb-ink-muted: #5C5C62;
+  --nb-ink-faint: #6E6E75;
+  --nb-border: rgba(23, 23, 28, 0.12);
+  --nb-border-soft: rgba(23, 23, 28, 0.08);
+  --nb-safe: #177245;
+  --nb-safe-dim: rgba(23, 114, 69, 0.15);
+  --nb-danger: #C5221F;
+  --nb-danger-dim: rgba(197, 34, 31, 0.12);
+  --nb-warn: #8A5A00;
+  --nb-warn-dim: rgba(138, 90, 0, 0.14);
+  --nb-nav-bg: rgba(244, 242, 237, 0.85);
+  color-scheme: light;
+}
+
+/* `inline` emits var() references instead of resolved values so the
+   data-theme palettes above take effect at runtime. Static tokens
+   (fonts, radii) stay in a plain @theme block. */
+@theme inline {
+  --color-bg: var(--nb-bg);
+  --color-surface: var(--nb-surface);
+  --color-surface-elevated: var(--nb-surface-elevated);
+  --color-ink: var(--nb-ink);
+  --color-ink-muted: var(--nb-ink-muted);
+  --color-ink-faint: var(--nb-ink-faint);
+  --color-border: var(--nb-border);
+  --color-border-soft: var(--nb-border-soft);
+  --color-safe: var(--nb-safe);
+  --color-safe-dim: var(--nb-safe-dim);
+  --color-danger: var(--nb-danger);
+  --color-danger-dim: var(--nb-danger-dim);
+  --color-warn: var(--nb-warn);
+  --color-warn-dim: var(--nb-warn-dim);
+  --color-nav-bg: var(--nb-nav-bg);
+}
 
 @theme {
-  --font-display: "Inter", system-ui, sans-serif;
+  --font-display: "Geist Sans", "Inter", system-ui, sans-serif;
   --font-body: "Inter", system-ui, sans-serif;
-
-  --color-bg: #0E0E10;
-  --color-surface: #1C1C1E;
-  --color-surface-elevated: #2C2C2E;
-  --color-ink: #F5F5F7;
-  --color-ink-muted: #8E8E93;
-  --color-ink-faint: #85858C;
-  --color-border: rgba(255, 255, 255, 0.06);
-  --color-border-soft: rgba(255, 255, 255, 0.04);
-
-  --color-safe: #30D158;
-  --color-safe-dim: rgba(48, 209, 88, 0.15);
-  --color-danger: #FF453A;
-  --color-danger-dim: rgba(255, 69, 58, 0.12);
-  --color-warn: #FFD60A;
-
-  --color-nav-bg: rgba(14, 14, 16, 0.85);
 
   --radius-sm: 10px;
   --radius-md: 14px;
@@ -41,6 +94,8 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+    /* Matches the themed background so overscroll never flashes white. */
+    background-color: var(--nb-bg);
   }
 
   body {
@@ -100,7 +155,7 @@
   }
 
   .nb-badge-warn {
-    background: rgba(255, 214, 10, 0.15);
+    background: var(--color-warn-dim);
     color: var(--color-warn);
   }
 
@@ -125,7 +180,7 @@
   }
 
   .nb-btn:active {
-    background: rgba(255, 255, 255, 0.08);
+    background: color-mix(in srgb, var(--color-ink) 8%, transparent);
     transform: scale(0.97);
   }
 
@@ -149,9 +204,23 @@
     transform: scale(0.97);
   }
 
+  /* Ink outline reads on both themes: the 2px offset places it against
+     the surrounding surface rather than the control itself. */
   .nb-focusable:focus-visible {
-    outline: 2px solid rgba(245, 245, 247, 0.6);
+    outline: 2px solid var(--color-ink);
     outline-offset: 2px;
+  }
+
+  /* Brief color transition applied to the document root only while the
+     theme is switching (see applyTheme). Never delays navigation or data. */
+  .theming,
+  .theming *,
+  .theming *::before,
+  .theming *::after {
+    transition:
+      background-color 0.18s ease-out,
+      border-color 0.18s ease-out,
+      color 0.18s ease-out !important;
   }
 
   .nb-page-enter {
@@ -188,7 +257,7 @@
   }
 
   .nb-btn-primary:hover {
-    background: rgba(245, 245, 247, 0.85);
+    background: color-mix(in srgb, var(--color-ink) 85%, transparent);
   }
 
   .nb-input {
@@ -204,7 +273,7 @@
   }
 
   .nb-input:focus {
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: color-mix(in srgb, var(--color-ink) 25%, transparent);
   }
 }
 
@@ -245,5 +314,12 @@
   .animate-pulse {
     animation: none !important;
     opacity: 1 !important;
+  }
+
+  .theming,
+  .theming *,
+  .theming *::before,
+  .theming *::after {
+    transition: none !important;
   }
 }

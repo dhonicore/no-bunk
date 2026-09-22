@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '../lib/auth';
 import { Dashboard } from '../components/dashboard/Dashboard';
 import { Timetable } from '../pages/Timetable';
@@ -16,6 +17,7 @@ import {
 } from '../lib/api';
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from '../lib/sound';
 import { invalidateCache } from '../lib/useCachedQuery';
+import { isoDateString, addDaysISO } from '../lib/utils';
 
 // NB: vi.clearAllMocks() does not reset mockReturnValue overrides, so the
 // sound default is re-established explicitly in beforeEach below.
@@ -190,7 +192,12 @@ function mockTodayFlipToPresent() {
 }
 
 function renderWithAuth(ui: React.ReactElement) {
-  return render(<AuthProvider>{ui}</AuthProvider>);
+  // MemoryRouter: Dashboard navigates to History via useNavigate.
+  return render(
+    <MemoryRouter>
+      <AuthProvider>{ui}</AuthProvider>
+    </MemoryRouter>,
+  );
 }
 
 beforeEach(() => {
@@ -207,6 +214,9 @@ beforeEach(() => {
   ]) {
     invalidateCache(key);
   }
+  // The yesterday nudge reads history-day:<real-yesterday>; a previous
+  // test's entry would mask per-test mock overrides via cache hits.
+  invalidateCache(`history-day:${addDaysISO(isoDateString(new Date()), -1)}`);
   mockDashboardApi();
 });
 
@@ -586,5 +596,41 @@ describe('dashboard hero status', () => {
     expect(screen.queryByText('On track')).not.toBeInTheDocument();
     expect(screen.queryByText(/below target/)).not.toBeInTheDocument();
     expect(screen.queryByText(/borderline/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('complete yesterday nudge', () => {
+  it('appears when yesterday has unmarked sessions', async () => {
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    expect(screen.getByText('Complete yesterday')).toBeInTheDocument();
+    expect(screen.getByText('1 class unmarked')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Complete yesterday/ }),
+    ).toBeInTheDocument();
+  });
+
+  it('stays hidden when everything is already marked', async () => {
+    vi.mocked(fetchTodayForecast).mockImplementation(async () => ({
+      ...TODAY_FIXTURE,
+      classes: [{ ...TODAY_FIXTURE.classes[0], recorded_status: 'present' }],
+    }) as never);
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    expect(screen.queryByText('Complete yesterday')).not.toBeInTheDocument();
+  });
+
+  it('stays hidden when yesterday had no classes', async () => {
+    vi.mocked(fetchTodayForecast).mockImplementation(async () => ({
+      ...TODAY_FIXTURE,
+      is_holiday: true,
+      classes: [],
+    }) as never);
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('Holiday today.')).toBeInTheDocument());
+    expect(screen.queryByText('Complete yesterday')).not.toBeInTheDocument();
   });
 });

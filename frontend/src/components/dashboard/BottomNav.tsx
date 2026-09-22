@@ -1,5 +1,5 @@
 import { NavLink } from "react-router-dom";
-import { Home, CalendarDays, User } from "lucide-react";
+import { Home, CalendarDays, History, User } from "lucide-react";
 import { cn } from "../../lib/utils";
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
@@ -22,6 +22,10 @@ export function BottomNav() {
         <NavLink to="/timetable" className={linkClass}>
           <CalendarDays size={20} strokeWidth={1.8} />
           <span className="text-[10px] font-medium tracking-wide">Timetable</span>
+        </NavLink>
+        <NavLink to="/history" className={linkClass}>
+          <History size={20} strokeWidth={1.8} />
+          <span className="text-[10px] font-medium tracking-wide">History</span>
         </NavLink>
         <NavLink to="/profile" className={linkClass}>
           <User size={20} strokeWidth={1.8} />

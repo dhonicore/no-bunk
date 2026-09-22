@@ -1,0 +1,679 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { AuthProvider } from '../lib/auth';
+import { History } from '../pages/History';
+import { Dashboard } from '../components/dashboard/Dashboard';
+import { BottomNav } from '../components/dashboard/BottomNav';
+import {
+  fetchDashboard,
+  fetchTodayForecast,
+  fetchSemesterForecast,
+  fetchUpcomingForecast,
+  recordAttendance,
+  patchUser,
+} from '../lib/api';
+import { invalidateCache } from '../lib/useCachedQuery';
+
+vi.mock('../lib/api', () => ({
+  fetchDashboard: vi.fn(),
+  fetchTodayForecast: vi.fn(),
+  fetchSemesterForecast: vi.fn(),
+  fetchUpcomingForecast: vi.fn(),
+  recordAttendance: vi.fn(),
+  patchUser: vi.fn(),
+}));
+
+vi.mock('../lib/supabase', () => ({
+  supabase: {
+    auth: {
+      onAuthStateChange: vi.fn((cb: (...args: unknown[]) => void) => {
+        Promise.resolve().then(() =>
+          cb('INITIAL_SESSION', {
+            access_token: 'fake-jwt',
+            user: { id: 'user-1', email: 'user@example.com' },
+          }),
+        );
+        return { data: { subscription: { unsubscribe: vi.fn() } } };
+      }),
+      signOut: vi.fn(async () => ({})),
+      getSession: vi.fn(async () => ({
+        data: {
+          session: {
+            access_token: 'fake-jwt',
+            user: { id: 'user-1', email: 'user@example.com' },
+          },
+        },
+      })),
+    },
+  },
+}));
+
+const USER_ME_BODY = {
+  id: 'user-1',
+  name: 'User',
+  email: 'user@example.com',
+  onboarded: true,
+  attendance_target: 85,
+  section: 'A',
+  batch: 'A2',
+};
+
+function mockFetchMe() {
+  globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+    const urlStr = typeof url === 'string' ? url : url.toString();
+    if (urlStr.includes('/api/users/me')) {
+      return new Response(JSON.stringify(USER_ME_BODY), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({}), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as unknown as typeof fetch;
+}
+
+const SEM_BOUNDS = {
+  semester: { id: 'sem1', start_date: '2026-09-08', end_date: '2026-12-31' },
+  subjects: [],
+};
+
+const DASH_FIXTURE = {
+  overallPercentage: 80,
+  totalConducted: 20,
+  totalPresent: 16,
+  totalBunksLeft: 0,
+  dangerCount: 0,
+  totalSubjects: 1,
+  target: 85,
+  subjects: [
+    {
+      id: 'ddco',
+      name: 'DDCO',
+      code: '',
+      attended: 16,
+      total: 20,
+      percentage: 80,
+      target: 85,
+      safeBunks: 0,
+      status: 'safe',
+    },
+  ],
+  userName: '',
+  section: 'A',
+  batch: 'A2',
+};
+
+function dayFixture(date: string, over: Record<string, unknown> = {}) {
+  return {
+    date,
+    section: 'A',
+    batch: 'A2',
+    is_holiday: false,
+    is_blackout: false,
+    blackout_title: null,
+    effective_day: null,
+    is_override: false,
+    target: 85,
+    classes: [
+      {
+        subject_id: 'ddco',
+        subject_name: 'DDCO',
+        is_lab: false,
+        start_time: '08:00',
+        end_time: '09:00',
+        room: 'Room 301',
+        batch: null,
+        recorded_status: null,
+        current_percentage: 80,
+        after_skip_percentage: 76,
+        can_bunk_today: false,
+        reason: 'x',
+      },
+      {
+        subject_id: 'dsalab',
+        subject_name: 'DSA Lab',
+        is_lab: true,
+        start_time: '10:00',
+        end_time: '12:00',
+        room: 'Lab 2',
+        batch: 'A2',
+        recorded_status: 'present',
+        current_percentage: 100,
+        after_skip_percentage: 90,
+        can_bunk_today: true,
+        reason: 'y',
+      },
+    ],
+    ...over,
+  };
+}
+
+function localISO(d: Date): string {
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+function renderHistory(path = '/history') {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <AuthProvider>
+        <History />
+      </AuthProvider>
+    </MemoryRouter>,
+  );
+}
+
+/**
+ * Date-echoing day mock: the response stamp always matches the requested
+ * date, so the detail view never depends on the system clock. Sessions
+ * stay constant; only the stamp follows the request.
+ */
+function mockDayEcho(classes?: Record<string, unknown>[]) {
+  vi.mocked(fetchTodayForecast).mockImplementation(async (date?: string) => {
+    const iso = date ?? '2026-09-20';
+    const base = dayFixture(iso);
+    if (classes) base.classes = classes as never;
+    return base as never;
+  });
+}
+
+function clearHistoryCache() {
+  // history-day:* keys persist in the module cache across tests; the
+  // real yesterday can also collide with system-clock-adjacent fixtures.
+  // Every explicit ?date= used below must be listed here.
+  const dates = new Set<string>([
+    '2026-09-20',
+    '2026-09-19',
+    '2026-09-18',
+    '2026-09-14',
+    '2026-09-13',
+  ]);
+  const now = new Date();
+  dates.add(localISO(now));
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  dates.add(localISO(yesterday));
+  for (const d of dates) invalidateCache(`history-day:${d}`);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockFetchMe();
+  localStorage.clear();
+  for (const key of [
+    'dashboard',
+    'today-forecast',
+    'semester-forecast',
+    'upcoming-forecast',
+    'week-timetable',
+    'user-profile',
+  ]) {
+    invalidateCache(key);
+  }
+  clearHistoryCache();
+  vi.mocked(fetchSemesterForecast).mockResolvedValue(SEM_BOUNDS as never);
+  vi.mocked(fetchDashboard).mockResolvedValue(DASH_FIXTURE as never);
+  vi.mocked(fetchUpcomingForecast).mockResolvedValue({ days: [] } as never);
+  vi.mocked(patchUser).mockResolvedValue(undefined);
+  vi.mocked(recordAttendance).mockResolvedValue(undefined);
+});
+
+describe('attendance history', () => {
+  it('shows sessions with Present, Absent, and Unmarked states', async () => {
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    expect(screen.getByText('DSA Lab')).toBeInTheDocument();
+    // Recorded session shows pressed state; unmarked shows neutral buttons.
+    expect(screen.getByRole('button', { name: 'Present DSA Lab' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByText('Unmarked')).toBeInTheDocument();
+    expect(screen.getByText(/8 AM–9 AM · Room 301/)).toBeInTheDocument();
+    expect(screen.getByText(/10 AM–12 PM · Lab 2/)).toBeInTheDocument();
+  });
+
+  it('defaults to yesterday without a date param', async () => {
+    vi.mocked(fetchTodayForecast).mockImplementation(async (date?: string) =>
+      date ? (dayFixture(date) as never) : (dayFixture('2026-09-20') as never),
+    );
+    const now = new Date();
+    now.setDate(now.getDate() - 1);
+    const expected = localISO(now);
+    renderHistory('/history');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    const calls = vi.mocked(fetchTodayForecast).mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls[0][0]).toBe(expected);
+  });
+
+  it('coerces invalid and future dates to yesterday', async () => {
+    mockDayEcho();
+    const { unmount } = renderHistory('/history?date=not-a-date');
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    let arg = vi.mocked(fetchTodayForecast).mock.calls[0][0] as string;
+    expect(/^\d{4}-\d{2}-\d{2}$/.test(arg)).toBe(true);
+    const now = new Date();
+    expect(arg <= localISO(now)).toBe(true);
+    unmount();
+
+    vi.clearAllMocks();
+    mockFetchMe();
+    clearHistoryCache();
+    renderHistory('/history?date=2999-01-01');
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    arg = vi.mocked(fetchTodayForecast).mock.calls[0][0] as string;
+    expect(arg <= localISO(new Date())).toBe(true);
+  });
+
+  it('marks a forgotten session and confirms on success', async () => {
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present DDCO' }));
+
+    await waitFor(() =>
+      expect(vi.mocked(recordAttendance)).toHaveBeenCalledWith(
+        'ddco',
+        '2026-09-20',
+        'present',
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Present DDCO' }),
+      ).toHaveAttribute('aria-pressed', 'true'),
+    );
+    // Detail refetched so the UI converges on authoritative state.
+    await waitFor(() =>
+      expect(vi.mocked(fetchTodayForecast).mock.calls.length).toBeGreaterThan(1),
+    );
+  });
+
+  it('placeholder to keep structure', async () => {
+    expect(true).toBe(true);
+  });
+
+  it('corrects a previously recorded session', async () => {
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DSA Lab')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Absent DSA Lab' }));
+
+    await waitFor(() =>
+      expect(vi.mocked(recordAttendance)).toHaveBeenCalledWith(
+        'dsalab',
+        '2026-09-20',
+        'absent',
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Absent DSA Lab' }),
+      ).toHaveAttribute('aria-pressed', 'true'),
+    );
+  });
+
+  it('shows saving state while the request is in flight', async () => {
+    let resolvePost!: () => void;
+    vi.mocked(recordAttendance).mockImplementation(
+      () => new Promise<void>((resolve) => { resolvePost = resolve; }),
+    );
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present DDCO' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Saving…');
+    const tapped = screen.getByRole('button', { name: 'Present DDCO' });
+    expect(tapped).toBeDisabled();
+    resolvePost();
+    await waitFor(() =>
+      expect(tapped).toHaveAttribute('aria-pressed', 'true'),
+    );
+  });
+
+  it('failed saves revert without false success', async () => {
+    vi.mocked(recordAttendance).mockRejectedValueOnce(new Error('offline'));
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present DDCO' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        "Couldn't save attendance. Try again.",
+      ),
+    );
+    expect(
+      screen.getByRole('button', { name: 'Present DDCO' }),
+    ).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('Unmarked')).toBeInTheDocument();
+  });
+
+  it('lab sessions show their time and room', async () => {
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DSA Lab')).toBeInTheDocument());
+    expect(screen.getByText(/10 AM–12 PM · Lab 2/)).toBeInTheDocument();
+  });
+
+  it('blackout dates show the event title and no markable sessions', async () => {
+    vi.mocked(fetchTodayForecast).mockResolvedValue(
+      dayFixture('2026-09-18', {
+        is_blackout: true,
+        blackout_title: 'IAT-1 (BE-I, III, V sem.)',
+        classes: [],
+      }) as never,
+    );
+    renderHistory('/history?date=2026-09-18');
+
+    await waitFor(() =>
+      expect(screen.getByText('IAT-1 (BE-I, III, V sem.)')).toBeInTheDocument(),
+    );
+    expect(screen.getByText('No classes to mark.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Present/ })).not.toBeInTheDocument();
+  });
+
+  it('off-days with no sessions explain there is nothing to mark', async () => {
+    vi.mocked(fetchTodayForecast).mockResolvedValue(
+      dayFixture('2026-09-13', { classes: [] }) as never,
+    );
+    renderHistory('/history?date=2026-09-13');
+
+    await waitFor(() => expect(screen.getByText('No sessions')).toBeInTheDocument());
+    expect(
+      screen.getByText('Nothing scheduled for your section and batch.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Present/ })).not.toBeInTheDocument();
+  });
+
+  it('optimism does not leak when switching dates', async () => {
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present DDCO' }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Present DDCO' }),
+      ).toHaveAttribute('aria-pressed', 'true'),
+    );
+
+    // Switch to another day: it must show server state, not date A's tap.
+    fireEvent.click(screen.getByRole('button', { name: /Saturday, Sep 19/ }));
+    await waitFor(() => expect(screen.getByText('Saturday, Sep 19')).toBeInTheDocument());
+    expect(screen.getByText('Unmarked')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Present DDCO' }),
+    ).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('holiday dates show no markable sessions', async () => {
+    vi.mocked(fetchTodayForecast).mockResolvedValue(
+      dayFixture('2026-09-14', { is_holiday: true, classes: [] }) as never,
+    );
+    renderHistory('/history?date=2026-09-14');
+
+    await waitFor(() => expect(screen.getByText('Holiday')).toBeInTheDocument());
+    expect(screen.getByText('No classes to mark.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Present/ })).not.toBeInTheDocument();
+  });
+
+  it('states the timetable limitation honestly', async () => {
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    expect(
+      screen.getByText('Sessions follow the current timetable.'),
+    ).toBeInTheDocument();
+  });
+
+  it('clamps the strip to the semester start', async () => {
+    const now = new Date();
+    const semStart = localISO(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 5));
+    vi.mocked(fetchSemesterForecast).mockResolvedValue({
+      semester: { id: 'sem1', start_date: semStart, end_date: '2026-12-31' },
+      subjects: [],
+    } as never);
+    vi.mocked(fetchTodayForecast).mockImplementation(async (date?: string) =>
+      date
+        ? (dayFixture(date, { classes: [] }) as never)
+        : (dayFixture('2026-09-20') as never),
+    );
+    renderHistory('/history');
+
+    await waitFor(() => expect(screen.getByText('History')).toBeInTheDocument());
+    const dayButtons = screen.getAllByRole('button').filter((b) => {
+      const label = b.getAttribute('aria-label') ?? '';
+      return /^\w+, \w{3} \d{1,2}$/.test(label);
+    });
+    // semStart (yesterday-5) through yesterday inclusive: 5 days.
+    expect(dayButtons).toHaveLength(5);
+    const labels = dayButtons.map((b) => b.getAttribute('aria-label') as string);
+    const isoOfLabel = (label: string) => {
+      const d = new Date(`${label} ${now.getFullYear()}`);
+      return localISO(d);
+    };
+    const min = labels.map(isoOfLabel).sort()[0];
+    expect(min >= semStart).toBe(true);
+  });
+});
+
+describe('multi-session days share one record', () => {
+  // Friday double-Java (08:00 + 11:20, same subject_id): the engine emits
+  // two sessions but records are keyed (user, subject, date), so History
+  // shows ONE markable row — marking one session can never silently flip
+  // another, because there is no second control.
+  function fridayFixture() {
+    return dayFixture('2026-09-18', {
+      classes: [
+        {
+          subject_id: 'java',
+          subject_name: 'Java',
+          is_lab: false,
+          start_time: '08:00',
+          end_time: '09:00',
+          room: 'Room 301',
+          batch: null,
+          recorded_status: null,
+          current_percentage: 0,
+          after_skip_percentage: 0,
+          can_bunk_today: false,
+          reason: 'x',
+        },
+        {
+          subject_id: 'java',
+          subject_name: 'Java',
+          is_lab: false,
+          start_time: '11:20',
+          end_time: '12:20',
+          room: 'Room 301',
+          batch: null,
+          recorded_status: null,
+          current_percentage: 0,
+          after_skip_percentage: 0,
+          can_bunk_today: false,
+          reason: 'x',
+        },
+      ],
+    });
+  }
+
+  it('groups same-subject sessions into a single markable row', async () => {
+    vi.mocked(fetchTodayForecast).mockResolvedValue(fridayFixture() as never);
+    renderHistory('/history?date=2026-09-18');
+
+    await waitFor(() => expect(screen.getByText('Java')).toBeInTheDocument());
+    // Both session lines visible under one subject…
+    expect(screen.getByText(/8 AM–9 AM · Room 301/)).toBeInTheDocument();
+    expect(screen.getByText(/11:20 AM–12:20 PM · Room 301/)).toBeInTheDocument();
+    // …but exactly one Present/Absent control pair exists.
+    expect(
+      screen.getAllByRole('button', { name: /Java/ }),
+    ).toHaveLength(2);
+    expect(screen.getByText('Unmarked')).toBeInTheDocument();
+  });
+
+  it('marking the grouped row issues a single record write', async () => {
+    vi.mocked(fetchTodayForecast).mockResolvedValue(fridayFixture() as never);
+    renderHistory('/history?date=2026-09-18');
+
+    await waitFor(() => expect(screen.getByText('Java')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present Java' }));
+
+    await waitFor(() =>
+      expect(vi.mocked(recordAttendance)).toHaveBeenCalledWith(
+        'java',
+        '2026-09-18',
+        'present',
+      ),
+    );
+    expect(vi.mocked(recordAttendance)).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Present Java' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    );
+  });
+
+  it('correcting the grouped row overwrites the single shared record', async () => {
+    vi.mocked(fetchTodayForecast).mockResolvedValue(fridayFixture() as never);
+    renderHistory('/history?date=2026-09-18');
+
+    await waitFor(() => expect(screen.getByText('Java')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present Java' }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Present Java' }),
+      ).toHaveAttribute('aria-pressed', 'true'),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Absent Java' }));
+    await waitFor(() =>
+      expect(vi.mocked(recordAttendance)).toHaveBeenCalledWith(
+        'java',
+        '2026-09-18',
+        'absent',
+      ),
+    );
+    expect(vi.mocked(recordAttendance)).toHaveBeenCalledTimes(2);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Absent Java' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    );
+  });
+});
+
+describe('complete yesterday deep link', () => {
+  function renderDashboardRoutes() {
+    return render(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <AuthProvider>
+          <Routes>
+            <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/history" element={<History />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+  }
+
+  function yesterdayPretty(): { iso: string; pretty: string } {
+    const now = new Date();
+    now.setDate(now.getDate() - 1);
+    const iso = localISO(now);
+    const [y, m, d] = iso.split('-').map(Number);
+    const pretty = new Date(y, m - 1, d).toLocaleDateString('en-US', {
+      weekday: 'long',
+      month: 'short',
+      day: 'numeric',
+    });
+    return { iso, pretty };
+  }
+
+  it('opens History at yesterday when the nudge is tapped', async () => {
+    mockDayEcho();
+    renderDashboardRoutes();
+
+    await waitFor(() => expect(screen.getByText('Complete yesterday')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /Complete yesterday/ }));
+
+    const { pretty } = yesterdayPretty();
+    await waitFor(() => expect(screen.getByText('History')).toBeInTheDocument());
+    expect(screen.getByText(pretty)).toBeInTheDocument();
+    expect(screen.getByText('DDCO')).toBeInTheDocument();
+  });
+
+  it('history saves invalidate dashboard totals so they refresh', async () => {
+    mockDayEcho();
+    const dash1 = render(
+      <MemoryRouter>
+        <AuthProvider>
+          <Dashboard />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    expect(vi.mocked(fetchDashboard)).toHaveBeenCalledTimes(1);
+    dash1.unmount();
+
+    renderHistory('/history?date=2026-09-20');
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present DDCO' }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Present DDCO' }),
+      ).toHaveAttribute('aria-pressed', 'true'),
+    );
+
+    // Mount 2: the dashboard cache was invalidated by the save, forcing a
+    // refetch that picks up the new totals.
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <Dashboard />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(vi.mocked(fetchDashboard)).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('bottom navigation', () => {
+  it('has Home, Timetable, History, and Profile tabs', () => {
+    render(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <BottomNav />
+      </MemoryRouter>,
+    );
+    const nav = screen.getByRole('navigation');
+    expect(nav).toBeInTheDocument();
+    for (const [label, href] of [
+      ['Home', '/dashboard'],
+      ['Timetable', '/timetable'],
+      ['History', '/history'],
+      ['Profile', '/profile'],
+    ] as const) {
+      const link = screen.getByRole('link', { name: new RegExp(label) });
+      expect(link).toHaveAttribute('href', href);
+    }
+    expect(nav.querySelectorAll('a')).toHaveLength(4);
+  });
+});

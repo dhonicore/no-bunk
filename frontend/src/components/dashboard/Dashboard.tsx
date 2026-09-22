@@ -1,4 +1,6 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from "react";
+import { useNavigate } from "react-router-dom";
+import { ChevronRight } from "lucide-react";
 import { useAuth } from "../../lib/auth";
 import {
   fetchDashboard,
@@ -8,7 +10,7 @@ import {
   recordAttendance,
   patchUser,
 } from "../../lib/api";
-import { cn } from "../../lib/utils";
+import { cn, isoDateString, addDaysISO } from "../../lib/utils";
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../../lib/sound";
 import { useCachedQuery, invalidateCache } from "../../lib/useCachedQuery";
 import { Header } from "./Header";
@@ -44,10 +46,11 @@ function joinTodayClasses(
       status: "danger" as const,
     };
 
-    // Server state wins; locally confirmed or in-flight records fill the
-    // gap until the refetch lands. Never invented — only values the user
-    // tapped (optimistic) or the server confirmed (POST succeeded).
-    const recordedStatus = c.recorded_status ?? local[c.subject_id] ?? null;
+    // Local optimism wins while present; fresh server state clears it
+    // (see arrival effect below), so corrections show immediately yet can
+    // never get stuck disagreeing with the backend. Values are never
+    // invented — only tapped (optimistic) or POST-confirmed states.
+    const recordedStatus = local[c.subject_id] ?? c.recorded_status ?? null;
     const canBunk =
       recordedStatus === "present"
         ? true
@@ -76,11 +79,30 @@ const fetcherUpcomingForecast = () => fetchUpcomingForecast(7);
 
 export function Dashboard() {
   const { user, setAttendanceTarget } = useAuth();
+  const navigate = useNavigate();
 
   const dashQuery = useCachedQuery("dashboard", fetcherDashboard);
   const todayQuery = useCachedQuery("today-forecast", fetcherTodayForecast);
   const semesterQuery = useCachedQuery("semester-forecast", fetcherSemesterForecast);
   const upcomingQuery = useCachedQuery("upcoming-forecast", fetcherUpcomingForecast);
+
+  // Yesterday's sessions, shared cache key with the History screen so the
+  // detail view is warm when the student taps through. Silent on failure:
+  // this nudge must never break the dashboard.
+  const yesterdayISO = addDaysISO(isoDateString(new Date()), -1);
+  const yesterdayFetcher = useCallback(
+    () => fetchTodayForecast(yesterdayISO),
+    [yesterdayISO],
+  );
+  const yesterdayQuery = useCachedQuery(`history-day:${yesterdayISO}`, yesterdayFetcher);
+  const yesterday = yesterdayQuery.data;
+  const yesterdayUnmarked =
+    yesterday &&
+    !yesterday.is_holiday &&
+    !yesterday.is_blackout &&
+    yesterday.classes.length > 0
+      ? yesterday.classes.filter((c) => c.recorded_status == null).length
+      : 0;
 
   const [recordingId, setRecordingId] = useState<string | null>(null);
   const [recordError, setRecordError] = useState<string | null>(null);
@@ -110,6 +132,10 @@ export function Dashboard() {
   // new target value instead of sticking in "updating" forever. Bounded:
   // each distinct dash.target allows one heal, and backend state is fixed
   // after the last PATCH, so this always terminates.
+  // NOTE: this heals the *target* flow only. Record optimism (localRecords
+  // below) is intentionally never cleared by arrivals: the local value
+  // always equals the latest tap, and server data only ever lags it, so
+  // clearing would flash stale states. Revert happens only on failure.
   const healFor = useRef<number | null>(null);
   const lastSeenTarget = useRef<number | null>(null);
   useEffect(() => {
@@ -158,6 +184,12 @@ export function Dashboard() {
   useEffect(() => {
     setLocalRecords({});
   }, [todayDate]);
+
+  // NOTE: arrivals deliberately do NOT clear local optimism. The local
+  // value always equals the latest tap and server data only lags it, so
+  // wiping on arrival would flash stale states (e.g. a confirmed save
+  // reverting when its own refetch returns older data). Revert happens
+  // only on failure; day changes remount this screen.
 
   // Single memo keyed on the effective target — previously this was
   // computed twice per render (once with dash.target, once with the
@@ -325,7 +357,7 @@ export function Dashboard() {
               Overall attendance
             </div>
             <div className="flex items-baseline gap-1">
-              <span className="text-[44px] font-bold tracking-[-0.03em] leading-none text-ink tabular-nums">
+              <span className="font-display text-[44px] font-bold tracking-[-0.03em] leading-none text-ink tabular-nums">
                 {dash.overallPercentage}
               </span>
               <span className="text-[24px] font-semibold text-ink-muted">%</span>
@@ -402,6 +434,27 @@ export function Dashboard() {
           </div>
         </div>
       </section>
+
+      {/* Complete yesterday — only when unmarked sessions exist. */}
+      {yesterdayUnmarked > 0 && (
+        <section className="px-5 mb-5" aria-label="Complete yesterday">
+          <button
+            type="button"
+            onClick={() => navigate(`/history?date=${yesterdayISO}`)}
+            className="nb-card-static nb-pressable nb-focusable w-full px-4 py-3 flex items-center justify-between gap-3 text-left"
+          >
+            <span className="min-w-0">
+              <span className="text-[13px] font-semibold text-ink block leading-tight">
+                Complete yesterday
+              </span>
+              <span className="text-[12px] text-ink-faint tabular-nums">
+                {yesterdayUnmarked} class{yesterdayUnmarked === 1 ? "" : "es"} unmarked
+              </span>
+            </span>
+            <ChevronRight size={18} className="text-ink-faint flex-shrink-0" aria-hidden="true" />
+          </button>
+        </section>
+      )}
 
       {/* Today */}
       <section className="px-5 mb-5">

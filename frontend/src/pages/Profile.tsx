@@ -3,6 +3,7 @@ import { useAuth } from "../lib/auth";
 import { patchUser } from "../lib/api";
 import { cn } from "../lib/utils";
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../lib/sound";
+import { useTheme, type ThemeChoice } from "../lib/theme";
 import { invalidateCache } from "../lib/useCachedQuery";
 
 const TARGETS = [75, 80, 85] as const;
@@ -14,6 +15,7 @@ export function Profile() {
   const [pendingTarget, setPendingTarget] = useState<number | null>(null);
   const [targetError, setTargetError] = useState<string | null>(null);
   const [soundOn, setSoundOn] = useSoundEnabled();
+  const { theme, setTheme } = useTheme();
 
   const handleTargetChange = useCallback(
     async (target: number) => {
@@ -171,6 +173,32 @@ export function Profile() {
                 )}
               />
             </button>
+          </div>
+        </div>
+
+        {/* Appearance — System / Light / Dark. Client-only: switching
+            touches no query cache and fires no API requests. */}
+        <div className="nb-card-static px-5 py-4">
+          <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider mb-3">
+            Appearance
+          </div>
+          <div className="flex gap-2" role="group" aria-label="Appearance">
+            {(["system", "light", "dark"] as const).map((choice: ThemeChoice) => (
+              <button
+                key={choice}
+                type="button"
+                onClick={() => setTheme(choice)}
+                aria-pressed={theme === choice}
+                className={cn(
+                  "nb-pressable nb-focusable flex-1 py-2.5 text-[13px] font-semibold rounded-lg capitalize",
+                  theme === choice
+                    ? "bg-ink text-bg"
+                    : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
+                )}
+              >
+                {choice}
+              </button>
+            ))}
           </div>
         </div>
 

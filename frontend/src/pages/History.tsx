@@ -1,0 +1,449 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { Check } from "lucide-react";
+import {
+  fetchTodayForecast,
+  fetchSemesterForecast,
+  recordAttendance,
+} from "../lib/api";
+import { useCachedQuery, invalidateCache } from "../lib/useCachedQuery";
+import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../lib/sound";
+import { cn, formatTime } from "../lib/utils";
+import {
+  isoDateString,
+  addDaysISO,
+  isValidISODate,
+  prettyDay,
+} from "../lib/utils";
+import type { TodayForecastResponse, TodayForecastClass } from "../types";
+
+const STRIP_DAYS = 30;
+
+const fetcherSemesterForecast = () => fetchSemesterForecast();
+
+function weekdayLetter(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("en-US", { weekday: "narrow" });
+}
+
+function dayNumber(iso: string): string {
+  return String(Number(iso.split("-")[2]));
+}
+
+interface SessionGroup {
+  subject_id: string;
+  subject_name: string;
+  is_lab: boolean;
+  sessions: { start_time: string; end_time: string; room: string }[];
+  recorded_status: "present" | "absent" | null;
+}
+
+/**
+ * Group a day's sessions by subject. Records are keyed
+ * (user, subject, date) — one row per subject per day — so a subject
+ * with two sessions on one day (e.g. Friday Java) gets ONE markable row.
+ * Separate rows would share a single record and marking one would
+ * silently flip the other. Session detail lines preserve times/rooms.
+ */
+function groupSessions(classes: TodayForecastClass[]): SessionGroup[] {
+  const order: string[] = [];
+  const groups = new Map<string, SessionGroup>();
+  for (const c of classes) {
+    let g = groups.get(c.subject_id);
+    if (!g) {
+      g = {
+        subject_id: c.subject_id,
+        subject_name: c.subject_name,
+        is_lab: c.is_lab,
+        sessions: [],
+        // recorded_status comes from a per-subject map server-side, so
+        // every row of a group carries the identical value.
+        recorded_status: c.recorded_status ?? null,
+      };
+      groups.set(c.subject_id, g);
+      order.push(c.subject_id);
+    }
+    if (c.is_lab) g.is_lab = true;
+    g.sessions.push({ start_time: c.start_time, end_time: c.end_time, room: c.room });
+  }
+  return order.map((id) => groups.get(id) as SessionGroup);
+}
+
+function sessionLine(s: { start_time: string; end_time: string; room: string }): string {
+  const time = `${formatTime(s.start_time)}–${formatTime(s.end_time)}`;
+  return [time, s.room || null].filter(Boolean).join(" · ");
+}
+
+type SessionState = "present" | "absent" | null;
+
+function HistoryRow({
+  group,
+  state,
+  saving,
+  onSave,
+}: {
+  group: SessionGroup;
+  state: SessionState;
+  saving: boolean;
+  onSave: (subjectId: string, status: "present" | "absent") => void;
+}) {
+  const sid = group.subject_id;
+  return (
+    <div className="nb-card-static px-4 py-3">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <span className="text-[13px] font-medium text-ink truncate block leading-tight">
+            {group.subject_name}
+            {group.is_lab && (
+              <span className="ml-1.5 text-[10px] text-ink-faint font-medium">
+                Lab
+              </span>
+            )}
+          </span>
+          {group.sessions.map((s, i) => (
+            <span
+              key={`${s.start_time}-${i}`}
+              className="text-[11px] text-ink-faint block leading-tight mt-0.5 tabular-nums"
+            >
+              {sessionLine(s)}
+            </span>
+          ))}
+        </div>
+        <span
+          className={cn(
+            "text-[12px] font-semibold flex-shrink-0 flex items-center gap-1",
+            state === "present"
+              ? "text-safe"
+              : state === "absent"
+                ? "text-danger"
+                : "text-ink-faint",
+          )}
+        >
+          {saving ? (
+            <span role="status" className="flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-ink-muted animate-pulse" />
+              Saving…
+            </span>
+          ) : state === "present" ? (
+            <>
+              <Check size={13} strokeWidth={2.5} aria-hidden="true" />
+              Present
+            </>
+          ) : state === "absent" ? (
+            <>
+              <Check size={13} strokeWidth={2.5} aria-hidden="true" />
+              Absent
+            </>
+          ) : (
+            "Unmarked"
+          )}
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-2 mt-2.5">
+        {(["present", "absent"] as const).map((s) => {
+          const label = s === "present" ? "Present" : "Absent";
+          const active = state === s;
+          const busy = saving && active;
+          return (
+            <button
+              key={s}
+              type="button"
+              onClick={() => onSave(sid, s)}
+              disabled={saving}
+              aria-pressed={active}
+              aria-label={`${label} ${group.subject_name}`}
+              className={cn(
+                "nb-pressable nb-focusable py-1.5 text-[12px] font-semibold rounded-lg",
+                active
+                  ? "bg-ink text-bg"
+                  : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
+                saving && !active && "opacity-50 pointer-events-none",
+              )}
+            >
+              {busy ? "…" : label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function HistoryGroups({
+  groups,
+  local,
+  savingId,
+  onSave,
+}: {
+  groups: SessionGroup[];
+  local: Record<string, "present" | "absent">;
+  savingId: string | null;
+  onSave: (subjectId: string, status: "present" | "absent") => void;
+}) {
+  return (
+    <>
+      {groups.map((g) => {
+        // Local optimism (tap or confirmed save) wins until fresh
+        // server state arrives and clears it — see arrival effect.
+        const state = local[g.subject_id] ?? g.recorded_status ?? null;
+        return (
+          <HistoryRow
+            key={g.subject_id}
+            group={g}
+            state={state}
+            saving={savingId === g.subject_id}
+            onSave={onSave}
+          />
+        );
+      })}
+    </>
+  );
+}
+
+export function History() {
+  const [params, setParams] = useSearchParams();
+  const [soundOn] = useSoundEnabled();
+
+  const todayISO = isoDateString(new Date());
+  const yesterdayISO = addDaysISO(todayISO, -1);
+
+  // Semester bounds clamp the strip (and the deep link) so history never
+  // offers dates the engine has no semester for. Shared cache key with
+  // the dashboard, so this is usually already warm.
+  const semQuery = useCachedQuery("semester-forecast", fetcherSemesterForecast);
+  const semStart = semQuery.data?.semester?.start_date ?? null;
+  const windowStart = addDaysISO(todayISO, -(STRIP_DAYS - 1));
+  const minISO = semStart && semStart > windowStart ? semStart : windowStart;
+
+  const coerceParam = (raw: string | null): string => {
+    if (isValidISODate(raw) && raw <= todayISO) return raw;
+    return yesterdayISO;
+  };
+
+  const [selected, setSelected] = useState<string>(() => coerceParam(params.get("date")));
+  const appliedParam = useRef<string | null>(null);
+
+  // Follow deep links (?date=) without fighting strip taps.
+  useEffect(() => {
+    const q = params.get("date");
+    if (q !== appliedParam.current) {
+      appliedParam.current = q;
+      setSelected(coerceParam(q));
+    }
+  });
+  const select = (iso: string) => {
+    appliedParam.current = iso;
+    setSelected(iso);
+    // Keep the URL truthful so deep links and back-button work; the
+    // follow-effect below then sees q === applied and stays put.
+    setParams({ date: iso }, { replace: true, preventScrollReset: true });
+  };
+
+  // Clamp once bounds arrive; keep future dates out entirely.
+  useEffect(() => {
+    if (selected < minISO) setSelected(minISO);
+    else if (selected > todayISO) setSelected(yesterdayISO);
+  }, [selected, minISO, todayISO, yesterdayISO]);
+
+  const days = useMemo(() => {
+    const list: string[] = [];
+    let d = minISO;
+    while (d <= yesterdayISO) {
+      list.push(d);
+      d = addDaysISO(d, 1);
+    }
+    return list;
+  }, [minISO, yesterdayISO]);
+
+  const fetcher = useCallback(() => fetchTodayForecast(selected), [selected]);
+  const dayQuery = useCachedQuery(`history-day:${selected}`, fetcher);
+  // A key change reuses the hook: only trust payloads stamped with the
+  // selected date so the previous day never flashes as the new one.
+  const day: TodayForecastResponse | null =
+    dayQuery.data && dayQuery.data.date === selected ? dayQuery.data : null;
+
+  const groups = useMemo(
+    () => (day ? groupSessions(day.classes) : []),
+    [day],
+  );
+
+  const [local, setLocal] = useState<Record<string, "present" | "absent">>({});
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLocal({});
+    setSaveError(null);
+  }, [selected]);
+
+  // NOTE: arrivals deliberately do NOT clear local optimism. The local
+  // value always equals the latest tap, and server data only ever lags
+  // it — wiping on arrival flashes stale states (and breaks confirmed
+  // saves when a refetch returns older data). Revert happens only on
+  // failure, day switch, or remount. Multi-tab divergence resolves on
+  // the next date switch or reload.
+
+  const handleSave = useCallback(
+    async (subjectId: string, status: "present" | "absent") => {
+      if (soundOn) primeAudio();
+      setLocal((prev) => ({ ...prev, [subjectId]: status }));
+      setSavingId(subjectId);
+      setSaveError(null);
+      try {
+        await recordAttendance(subjectId, selected, status);
+        if (soundOn) {
+          playConfirm();
+          vibrateTick();
+        }
+        for (const k of [
+          "dashboard",
+          "today-forecast",
+          "semester-forecast",
+          "upcoming-forecast",
+        ]) {
+          invalidateCache(k);
+        }
+        invalidateCache(`history-day:${selected}`);
+        dayQuery.refetch();
+      } catch {
+        setLocal((prev) => {
+          const next = { ...prev };
+          delete next[subjectId];
+          return next;
+        });
+        setSaveError("Couldn't save attendance. Try again.");
+        dayQuery.refetch();
+      } finally {
+        setSavingId(null);
+      }
+    },
+    [selected, soundOn, dayQuery],
+  );
+
+  const selectedRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    // Guarded: jsdom and very old browsers lack scrollIntoView.
+    selectedRef.current?.scrollIntoView?.({ block: "nearest", inline: "center" });
+  }, [selected, days.length]);
+
+  return (
+    <div>
+      <header className="px-5 pt-6 pb-3">
+        <h1 className="text-[28px] font-bold tracking-[-0.02em] leading-tight text-ink">
+          History
+        </h1>
+        <p className="text-[12px] text-ink-faint mt-0.5">
+          Mark forgotten classes and fix mistakes.
+        </p>
+      </header>
+
+      <section className="mb-4 mt-1" aria-label="Past days">
+        <div className="flex gap-2 overflow-x-auto px-5 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {days.map((iso) => {
+            const active = iso === selected;
+            return (
+              <button
+                key={iso}
+                type="button"
+                ref={active ? selectedRef : undefined}
+                onClick={() => select(iso)}
+                aria-pressed={active}
+                aria-label={prettyDay(iso)}
+                className={cn(
+                  "nb-pressable nb-focusable flex flex-col items-center min-w-[52px] py-2 rounded-lg",
+                  active
+                    ? "bg-ink text-bg"
+                    : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
+                )}
+              >
+                <span className="text-[10px] font-semibold uppercase tracking-wider">
+                  {weekdayLetter(iso)}
+                </span>
+                <span className="text-[14px] font-semibold tabular-nums">
+                  {dayNumber(iso)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="px-5 mb-6">
+        <h2 className="text-[11px] font-semibold text-ink-muted uppercase tracking-wider mb-3 px-0.5">
+          {prettyDay(selected)}
+        </h2>
+
+        {saveError && (
+          <p role="alert" className="nb-fade text-[12px] font-medium text-danger mb-2 px-0.5">
+            {saveError}
+          </p>
+        )}
+
+        {!day ? (
+          <div
+            className="flex flex-col gap-1.5"
+            aria-busy="true"
+            aria-label="Loading sessions"
+          >
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="nb-card-static px-4 py-3">
+                <div className="h-3 w-2/5 rounded bg-surface-elevated animate-pulse mb-1.5" />
+                <div className="h-3 w-3/5 rounded bg-surface-elevated animate-pulse" />
+              </div>
+            ))}
+          </div>
+        ) : dayQuery.error ? (
+          <div className="nb-card-static px-5 py-8 text-center">
+            <p className="text-[15px] font-semibold text-ink mb-1">
+              Couldn&apos;t load this day.
+            </p>
+            <p className="text-[13px] text-ink-faint mb-4">{dayQuery.error}</p>
+            <button
+              onClick={() => dayQuery.refetch()}
+              className="nb-btn nb-focusable nb-btn-primary py-2.5 px-6 text-[13px]"
+            >
+              Retry
+            </button>
+          </div>
+        ) : day.is_holiday ? (
+          <div className="nb-card-static px-5 py-8 text-center">
+            <p className="text-[15px] font-semibold text-ink mb-1">Holiday</p>
+            <p className="text-[13px] text-ink-faint">No classes to mark.</p>
+          </div>
+        ) : day.is_blackout ? (
+          <div className="nb-card-static px-5 py-8 text-center">
+            <p className="text-[15px] font-semibold text-ink mb-1">
+              {day.blackout_title ?? "No classes"}
+            </p>
+            <p className="text-[13px] text-ink-faint">No classes to mark.</p>
+          </div>
+        ) : day.classes.length === 0 ? (
+          <div className="nb-card-static px-5 py-8 text-center">
+            <p className="text-[15px] font-semibold text-ink mb-1">No sessions</p>
+            <p className="text-[13px] text-ink-faint">
+              Nothing scheduled for your section and batch.
+            </p>
+          </div>
+        ) : (
+          <div key={selected} className="nb-fade flex flex-col gap-1.5">
+            {day.is_override && day.effective_day && (
+              <p className="text-[12px] text-warn px-0.5 mb-1 capitalize">
+                {day.effective_day} timetable
+              </p>
+            )}
+            <HistoryGroups
+              groups={groups}
+              local={local}
+              savingId={savingId}
+              onSave={handleSave}
+            />
+          </div>
+        )}
+
+        <p className="text-[11px] text-ink-faint mt-4 px-0.5">
+          Sessions follow the current timetable.
+        </p>
+      </section>
+    </div>
+  );
+}
