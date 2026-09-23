@@ -1,10 +1,12 @@
 import { useCachedQuery } from "../lib/useCachedQuery";
 import { fetchWeekTimetable } from "../lib/api";
 import { formatTime } from "../lib/utils";
+import { useDocumentTitle } from "../lib/useDocumentTitle";
 
 const fetcherWeekTimetable = () => fetchWeekTimetable();
 
 export function Timetable() {
+  useDocumentTitle("Timetable");
   const { data: week, error } = useCachedQuery("week-timetable", fetcherWeekTimetable);
 
   return (
@@ -13,12 +15,16 @@ export function Timetable() {
         <h1 className="text-[28px] font-bold tracking-[-0.02em] leading-tight text-ink">
           Timetable
         </h1>
-        {week && (
-          <p className="text-[12px] text-ink-faint mt-0.5">
-            Section {week.section}
-            {week.batch ? ` · Batch ${week.batch}` : ""}
-          </p>
-        )}
+        {/* Reserved line-height avoids a layout shift when the
+            section label arrives with the data. */}
+        <p className="text-[12px] text-ink-faint mt-0.5 min-h-[18px]">
+          {week && (
+            <>
+              Section {week.section}
+              {week.batch ? ` · Batch ${week.batch}` : ""}
+            </>
+          )}
+        </p>
       </header>
 
       {error && (

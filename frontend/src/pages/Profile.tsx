@@ -4,11 +4,13 @@ import { patchUser } from "../lib/api";
 import { cn } from "../lib/utils";
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../lib/sound";
 import { useTheme, type ThemeChoice } from "../lib/theme";
+import { useDocumentTitle } from "../lib/useDocumentTitle";
 import { invalidateCache } from "../lib/useCachedQuery";
 
 const TARGETS = [75, 80, 85] as const;
 
 export function Profile() {
+  useDocumentTitle("Profile");
   const { user, logout, setAttendanceTarget } = useAuth();
   const [loggingOut, setLoggingOut] = useState(false);
   const [savingTarget, setSavingTarget] = useState(false);
@@ -91,7 +93,7 @@ export function Profile() {
           <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider mb-1">
             Email
           </div>
-          <div className="text-[15px] font-semibold text-ink">
+          <div className="text-[15px] font-semibold text-ink break-all">
             {user.email || "Not set"}
           </div>
         </div>

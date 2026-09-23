@@ -10,6 +10,7 @@ import {
 import { useCachedQuery, invalidateCache } from "../lib/useCachedQuery";
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../lib/sound";
 import { cn, formatTime } from "../lib/utils";
+import { useDocumentTitle } from "../lib/useDocumentTitle";
 import {
   isoDateString,
   addDaysISO,
@@ -211,6 +212,7 @@ function HistoryGroups({
 }
 
 export function History() {
+  useDocumentTitle("History");
   const [params, setParams] = useSearchParams();
   const [soundOn] = useSoundEnabled();
 

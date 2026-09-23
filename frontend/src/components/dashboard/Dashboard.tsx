@@ -12,6 +12,7 @@ import {
   patchUser,
 } from "../../lib/api";
 import { cn, isoDateString, addDaysISO } from "../../lib/utils";
+import { useDocumentTitle } from "../../lib/useDocumentTitle";
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../../lib/sound";
 import { useCachedQuery, invalidateCache } from "../../lib/useCachedQuery";
 import { Header } from "./Header";
@@ -84,6 +85,7 @@ const fetcherUpcomingForecast = () => fetchUpcomingForecast(7);
 export function Dashboard() {
   const { user, setAttendanceTarget } = useAuth();
   const navigate = useNavigate();
+  useDocumentTitle("Home");
 
   const dashQuery = useCachedQuery("dashboard", fetcherDashboard);
   const todayQuery = useCachedQuery("today-forecast", fetcherTodayForecast);

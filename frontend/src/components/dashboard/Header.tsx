@@ -11,16 +11,16 @@ export function Header({ userName, section, batch }: HeaderProps) {
 
   return (
     <header className="px-5 pt-6 pb-5">
-      <div className="flex items-baseline justify-between">
-        <div>
+      <div className="flex items-baseline justify-between gap-3">
+        <div className="min-w-0">
           <div className="text-[12px] text-ink-faint mb-0.5">
             {formatDay(today)}
           </div>
-          <h1 className="text-[28px] font-bold tracking-[-0.02em] leading-tight text-ink">
+          <h1 className="text-[28px] font-bold tracking-[-0.02em] leading-tight text-ink truncate">
             {userName}
           </h1>
         </div>
-        <div className="text-right">
+        <div className="text-right flex-shrink-0">
           <div className="text-[13px] font-medium text-ink-muted">
             {section}{batch ? `-${batch}` : ""}
           </div>
