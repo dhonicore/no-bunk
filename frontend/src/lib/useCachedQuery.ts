@@ -6,6 +6,8 @@ interface CacheEntry<T> {
 }
 
 const STALE_MS = 300_000; // 5 minutes — attendance changes infrequently
+const MAX_RETRIES = 3;
+const RETRY_DELAY_MS = 1000;
 
 const cache = new Map<string, CacheEntry<unknown>>();
 const inflight = new Map<string, Promise<unknown>>();
@@ -58,9 +60,10 @@ export function useCachedQuery<T>(
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const hasDataRef = useRef(!!cached);
+  const retryCountRef = useRef(0);
 
   const runFetch = useCallback(
-    (force: boolean) => {
+    (force: boolean, isRetry = false) => {
       if (!force && isFresh(key)) {
         const entry = cache.get(key) as CacheEntry<T> | undefined;
         if (entry) {
@@ -70,17 +73,28 @@ export function useCachedQuery<T>(
         }
       }
 
-      if (!hasDataRef.current) setLoading(true);
+      if (!isRetry && !hasDataRef.current) setLoading(true);
       hasDataRef.current = true;
+
       fetchAndCache(key, fetcher)
         .then((result) => {
           if (!mountedRef.current) return;
           setData(result);
           setError(null);
+          retryCountRef.current = 0;
         })
         .catch((err) => {
           if (!mountedRef.current) return;
+          const attempt = retryCountRef.current + 1;
+          if (attempt < MAX_RETRIES) {
+            retryCountRef.current = attempt;
+            // Exponential backoff: 1s, 2s, 4s
+            const delay = RETRY_DELAY_MS * Math.pow(2, attempt - 1);
+            setTimeout(() => runFetch(true, true), delay);
+            return;
+          }
           setError(err instanceof Error ? err.message : "Request failed");
+          retryCountRef.current = 0;
         })
         .finally(() => {
           if (mountedRef.current) setLoading(false);
@@ -97,7 +111,10 @@ export function useCachedQuery<T>(
     };
   }, [runFetch]);
 
-  const refetch = useCallback(() => runFetch(true), [runFetch]);
+  const refetch = useCallback(() => {
+    retryCountRef.current = 0;
+    runFetch(true);
+  }, [runFetch]);
 
   return { data, loading, error, refetch };
 }

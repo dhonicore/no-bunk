@@ -642,6 +642,218 @@ def test_holiday_string_normalization():
 
 
 # ═══════════════════════════════════════════════════════════════
+# PHASE-AWARE TARGET RESOLUTION TESTS
+# ═══════════════════════════════════════════════════════════════
+
+
+def test_phase_aware_target_resolution():
+    """
+    Target should be resolved from the active phase (by date), not from
+    the user's manual setting or the is_active flag.
+    """
+    from app.routes.forecast import _fetch_active_phase_by_date, _resolve_target
+    from unittest.mock import patch, MagicMock
+
+    # Mock DB with phases
+    phases_data = [
+        {"name": "IAT 1", "start_date": "2026-09-08", "end_date": "2026-09-30", "target_pct": 75},
+        {"name": "IAT 2", "start_date": "2026-10-01", "end_date": "2026-10-31", "target_pct": 80},
+        {"name": "End-Sem", "start_date": "2026-11-01", "end_date": "2026-12-31", "target_pct": 85},
+    ]
+
+    # Directly mock _fetch_active_phase_by_date to return the correct phase
+    def mock_fetch_phase(db, sem_id, target_date):
+        matching = [p for p in phases_data if p["start_date"] <= target_date.isoformat() <= p["end_date"]]
+        return matching[0] if matching else None
+
+    with patch("app.routes.forecast._fetch_active_phase_by_date", side_effect=mock_fetch_phase):
+        # Test IAT 1 period
+        target = _resolve_target(None, 85, "sem-1", date(2026, 9, 15))
+        assert target == 75.0, f"Expected 75 for IAT 1, got {target}"
+
+        # Test IAT 2 period
+        target = _resolve_target(None, 85, "sem-1", date(2026, 10, 15))
+        assert target == 80.0, f"Expected 80 for IAT 2, got {target}"
+
+        # Test End-Sem period
+        target = _resolve_target(None, 85, "sem-1", date(2026, 11, 15))
+        assert target == 85.0, f"Expected 85 for End-Sem, got {target}"
+
+        # Test before any phase (falls back to user target)
+        target = _resolve_target(None, 70, "sem-1", date(2026, 9, 1))
+        assert target == 70.0, f"Expected 70 (user target), got {target}"
+
+        # Test with no user target (falls back to default 85)
+        target = _resolve_target(None, 0, "sem-1", date(2026, 9, 1))
+        assert target == 85.0, f"Expected 85 (default), got {target}"
+
+    print("  OK  Phase-aware target resolution works correctly")
+
+
+def test_attendance_continues_across_phase_boundary():
+    """
+    Attendance history must continue across phase boundaries.
+    The target changes, but the attendance totals (present/conducted) do not reset.
+    """
+    from app.services.attendance import subject_attendance
+
+    # Scenario: Student has 30/40 (75%) at end of IAT 1 (target 75%)
+    # IAT 2 starts with target 80%, student continues from 30/40
+    # After 10 more classes with 8 present: 38/50 = 76%
+
+    # End of IAT 1 baseline
+    iat1_baseline_conducted = 40
+    iat1_baseline_present = 30  # 75%
+
+    # IAT 2 target is 80%
+    iat2_target = 80
+
+    # During IAT 2: 10 classes held, 8 attended
+    iat2_future_conducted = 10
+    iat2_future_present = 8
+
+    # Total at this point in IAT 2
+    s = subject_attendance(
+        baseline_conducted=iat1_baseline_conducted,
+        baseline_present=iat1_baseline_present,
+        future_conducted=iat2_future_conducted,
+        future_present=iat2_future_present,
+        target_pct=iat2_target,
+    )
+
+    assert s["total_conducted"] == 50
+    assert s["total_present"] == 38
+    assert s["percentage"] == 76.0
+    assert s["status"] == "danger"  # 76% < 80%
+    # Can bunk: floor(38/0.8 - 50) = floor(47.5 - 50) = 0
+    assert s["can_bunk"] == 0
+    # Needs: ceil((0.8*50 - 38) / 0.2) = ceil(2 / 0.2) = ceil(10) = 10
+    # Need 10 consecutive attends: 48/60 = 80%
+    assert s["needs"] == 10
+
+    print("  OK  Attendance continues across phase boundary (30/40 @75% → 38/50 @80%, needs=10)")
+
+
+def test_phase_transition_forecast():
+    """
+    Forecast should use the current phase's target and project forward
+    through the entire semester, not just the current phase.
+    """
+    from app.services.attendance import semester_forecast
+
+    # Student at 38/50 (76%) during IAT 2 (target 80%)
+    # Remaining semester classes: 30
+    # Best case: 68/80 = 85%
+    # Worst case: 38/80 = 47.5%
+    # Budget: floor(38 + 30 - 0.8*80) = floor(68 - 64) = 4
+    # Required: ceil(0.8*80 - 38) = ceil(64 - 38) = 26
+
+    fc = semester_forecast(present=38, conducted=50, remaining=30, target_pct=80)
+
+    assert fc["remaining_classes"] == 30
+    assert fc["best_final_percentage"] == 85.0
+    assert fc["worst_final_percentage"] == 47.5
+    assert fc["max_future_absences"] == 4
+    assert fc["required_remaining_attendance"] == 26
+    assert fc["attainable"] is True
+
+    print("  OK  Phase transition forecast uses current phase target for full semester")
+
+
+def test_a3_java_class_counts():
+    """
+    Verify the exact class counts for A3 Java (theory + lab) from semester start
+    to 2026-09-24. This is the source of truth for the "Java discrepancy" report.
+    """
+    from app.services import attendance as engine
+    from app.services.semester import SemesterContext
+
+    # Same fixtures as test_semester_engine.py
+    ENTRIES = [
+        {"section": "A", "batch": None, "day_of_week": 0, "subject_id": "java", "subject_name": "Java", "start_time": "14:00", "end_time": "15:00", "room": "Room 301", "is_lab": False},
+        {"section": "A", "batch": "A3", "day_of_week": 0, "subject_id": "java_lab", "subject_name": "Java Lab", "start_time": "08:00", "end_time": "10:00", "room": "Lab 103", "is_lab": True},
+        {"section": "A", "batch": None, "day_of_week": 3, "subject_id": "java", "subject_name": "Java", "start_time": "11:20", "end_time": "12:20", "room": "Room 301", "is_lab": False},
+        {"section": "A", "batch": None, "day_of_week": 4, "subject_id": "java", "subject_name": "Java", "start_time": "08:00", "end_time": "09:00", "room": "Room 301", "is_lab": False},
+        {"section": "A", "batch": None, "day_of_week": 4, "subject_id": "java", "subject_name": "Java", "start_time": "11:20", "end_time": "12:20", "room": "Room 301", "is_lab": False},
+    ]
+
+    HOLIDAYS = [{"date": date(2026, 9, 14)}, {"date": date(2026, 9, 19)}]
+    OVERRIDES = []
+    EVENTS = []
+    SUBJECT_MAP = {"java": "Java", "java_lab": "Java Lab"}
+    BLACKOUTS = set()
+
+    ctx = SemesterContext(
+        semester_id="test",
+        start_date=date(2026, 9, 8),
+        end_date=date(2026, 12, 31),
+        entries=ENTRIES,
+        holidays=HOLIDAYS,
+        overrides=OVERRIDES,
+        events=EVENTS,
+        blackout_dates=BLACKOUTS,
+        subjects=[{"id": "java", "name": "Java", "is_lab": False}, {"id": "java_lab", "name": "Java Lab", "is_lab": True}],
+        subject_map=SUBJECT_MAP,
+    )
+
+    today = date(2026, 9, 24)
+
+    # Past counts (semester start to today inclusive)
+    past = ctx.past_counts("A", "A3", today)
+    assert past.get("java", 0) == 8, f"Java theory should be 8, got {past.get('java', 0)}"
+    assert past.get("java_lab", 0) == 1, f"Java Lab should be 1, got {past.get('java_lab', 0)}"
+
+    # Total Java (theory + lab) = 9
+    total_java = past.get("java", 0) + past.get("java_lab", 0)
+    assert total_java == 9, f"Total Java sessions should be 9, got {total_java}"
+
+    print("  OK  A3 Java class counts verified: theory=8, lab=1, total=9")
+
+
+def test_all_batches_theory_counts_match():
+    """
+    Theory class counts must be identical across all batches since theory
+    entries have batch=None and are shared.
+    """
+    from app.services import attendance as engine
+    from app.services.semester import SemesterContext
+
+    ENTRIES = [
+        {"section": "A", "batch": None, "day_of_week": 0, "subject_id": "math", "subject_name": "Math", "start_time": "10:20", "end_time": "11:20", "room": "Room 301", "is_lab": False},
+        {"section": "A", "batch": None, "day_of_week": 1, "subject_id": "math", "subject_name": "Math", "start_time": "09:00", "end_time": "10:00", "room": "Room 301", "is_lab": False},
+        {"section": "A", "batch": None, "day_of_week": 2, "subject_id": "math", "subject_name": "Math", "start_time": "08:00", "end_time": "09:00", "room": "Room 301", "is_lab": False},
+        {"section": "A", "batch": None, "day_of_week": 5, "subject_id": "math", "subject_name": "Math", "start_time": "08:00", "end_time": "09:00", "room": "Room 301", "is_lab": False},
+    ]
+
+    HOLIDAYS = [{"date": date(2026, 9, 14)}, {"date": date(2026, 9, 19)}]
+    OVERRIDES = []
+    SUBJECT_MAP = {"math": "Math"}
+    BLACKOUTS = set()
+
+    ctx = SemesterContext(
+        semester_id="test",
+        start_date=date(2026, 9, 8),
+        end_date=date(2026, 12, 31),
+        entries=ENTRIES,
+        holidays=HOLIDAYS,
+        overrides=OVERRIDES,
+        events=[],
+        blackout_dates=BLACKOUTS,
+        subjects=[{"id": "math", "name": "Math", "is_lab": False}],
+        subject_map=SUBJECT_MAP,
+    )
+
+    today = date(2026, 9, 24)
+
+    expected = 8  # Mon/Tue/Wed/Sat Math, minus holidays on Mon 14th and Sat 19th
+    for batch in ["A1", "A2", "A3"]:
+        past = ctx.past_counts("A", batch, today)
+        assert past.get("math", 0) == expected, f"Batch {batch} Math theory should be {expected}, got {past.get('math', 0)}"
+
+    print(f"  OK  Theory counts match across all batches (A1=A2=A3={expected})")
+
+
+# ═══════════════════════════════════════════════════════════════
 # MAIN
 # ═══════════════════════════════════════════════════════════════
 
@@ -657,6 +869,15 @@ def main():
     test_mid_phase_join()
     test_previous_phase_does_not_affect_active()
     test_zero_zero_safety()
+
+    print("\n── Phase-Aware Target Tests ──")
+    test_phase_aware_target_resolution()
+    test_attendance_continues_across_phase_boundary()
+    test_phase_transition_forecast()
+
+    print("\n── Class Count Verification Tests ──")
+    test_a3_java_class_counts()
+    test_all_batches_theory_counts_match()
 
     print("\n── Timetable Resolution Tests ──")
     test_monday_a1_schedule()
@@ -675,7 +896,7 @@ def main():
     test_holiday_string_normalization()
 
     print("\n" + "=" * 60)
-    print("ALL 19 TESTS PASS")
+    print("ALL 23 TESTS PASS")
     print("=" * 60)
 
 

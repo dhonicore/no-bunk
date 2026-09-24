@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date as _date
 
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
@@ -8,9 +9,9 @@ from app.routes.users import ensure_user_exists
 from app.services.attendance import (
     subject_attendance,
     overall_attendance,
-    resolve_target,
 )
 from app.services.semester import load_semester_context
+from app.routes.forecast import _resolve_target, _fetch_active_phase_by_date
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -41,12 +42,15 @@ def get_dashboard(
     # Reuse the semester context cache for subjects (shared, immutable).
     # Fetch phases + user-specific data in parallel.
     def _fetch_phase():
+        # Fetch phase by date (not is_active flag) for display.
+        today = _date.today()
         try:
             phase_result = (
                 db.table("phases")
                 .select("name, start_date, end_date, target_pct")
                 .eq("semester_id", semester_id)
-                .eq("is_active", True)
+                .lte("start_date", today.isoformat())
+                .gte("end_date", today.isoformat())
                 .execute()
             )
             if phase_result.data:
@@ -105,9 +109,9 @@ def get_dashboard(
         baselines_result = baselines_future.result()
         records_result = records_future.result()
 
-    # Phase for display label only — it does NOT control the target.
-    # User's attendance_target is the source of truth.
-    target = resolve_target(None, user_target)
+    # Resolve target from active phase (by date) → user target → default.
+    today = _date.today()
+    target = _resolve_target(db, user_target, semester_id, today)
 
     # ── Build maps from user-specific data ──────────────────
     baseline_map: dict = {b["subject_id"]: b for b in baselines_result}

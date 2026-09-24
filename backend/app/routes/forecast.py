@@ -32,14 +32,15 @@ from app.services.semester import (
 router = APIRouter(prefix="/api/forecast", tags=["forecast"])
 
 
-def _fetch_active_phase(db, semester_id: str) -> dict | None:
-    """Return the active phase row, or None."""
+def _fetch_active_phase_by_date(db, semester_id: str, target_date: _date) -> dict | None:
+    """Return the phase whose date range contains target_date, or None."""
     try:
         result = (
             db.table("phases")
             .select("name, start_date, end_date, target_pct")
             .eq("semester_id", semester_id)
-            .eq("is_active", True)
+            .lte("start_date", target_date.isoformat())
+            .gte("end_date", target_date.isoformat())
             .execute()
         )
         if result.data:
@@ -49,13 +50,24 @@ def _fetch_active_phase(db, semester_id: str) -> dict | None:
     return None
 
 
-def _resolve_target(user_target: int) -> float:
-    """User's attendance_target is the source of truth.
-
-    Phase is_active no longer controls the forecast/buffer target.
-    The user selects 75/80/85 and that value is used directly.
+def _resolve_target(db, user_target: int, semester_id: str, target_date: _date) -> float:
     """
-    return engine.resolve_target(None, user_target)
+    Resolve the effective target percentage.
+
+    Priority:
+    1. Active phase target (phase whose date range contains target_date)
+    2. User's manually selected target
+    3. Default (85)
+
+    This ensures the target changes automatically at IAT boundaries
+    while attendance history continues uninterrupted.
+    """
+    phase = _fetch_active_phase_by_date(db, semester_id, target_date)
+    if phase:
+        return float(phase["target_pct"])
+    if user_target > 0:
+        return float(user_target)
+    return 85.0
 
 
 @router.get("/semester")
@@ -73,16 +85,17 @@ def get_semester_forecast(
     if not semester_id:
         raise HTTPException(status_code=400, detail="User is not enrolled in a semester")
 
-    # Fetch active phase for display label only — it does NOT control the target.
-    phase = _fetch_active_phase(db, semester_id)
-    target = _resolve_target(user_target)
-
     try:
         ctx = load_semester_context(db, semester_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="Semester not found")
 
     today = _date.today()
+    # Resolve target from active phase (by date) → user target → default.
+    target = _resolve_target(db, user_target, semester_id, today)
+
+    # Fetch phase for display label (matches the target's phase).
+    phase = _fetch_active_phase_by_date(db, semester_id, today)
     subject_ids = [s["id"] for s in ctx.subjects]
     totals = load_attendance_totals(db, user_id, subject_ids)
     # Remaining classes through the full semester — attendance is continuous.
@@ -188,12 +201,13 @@ def get_today_forecast(
     else:
         resolved = _date.today()
 
-    target = _resolve_target(user_target)
-
     try:
         ctx = load_semester_context(db, semester_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="Semester not found")
+
+    # Resolve target from active phase (by date) → user target → default.
+    target = _resolve_target(db, user_target, semester_id, resolved)
 
     classes = engine.resolve_today_schedule(
         target_date=resolved,
@@ -267,6 +281,8 @@ def get_upcoming_forecast(
     Loads semester context ONCE and resolves each day from the same
     context — eliminates 7× redundant DB roundtrips that the
     individual /api/forecast/today?target_date=X pattern caused.
+
+    Target is resolved per-day from the active phase (by date).
     """
     user = ensure_user_exists(db, user_id, get_auth_claims(request))
     user_target = user.get("attendance_target", 85)
@@ -276,8 +292,6 @@ def get_upcoming_forecast(
 
     if not semester_id:
         return {"days": []}
-
-    target = _resolve_target(user_target)
 
     try:
         ctx = load_semester_context(db, semester_id)
@@ -289,6 +303,9 @@ def get_upcoming_forecast(
     out_days = []
     for offset in range(1, max(1, min(days, 14)) + 1):
         resolved = today + _timedelta(days=offset)
+
+        # Resolve target for this specific date (handles phase boundaries).
+        target = _resolve_target(db, user_target, semester_id, resolved)
 
         classes = engine.resolve_today_schedule(
             target_date=resolved,

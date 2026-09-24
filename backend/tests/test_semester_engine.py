@@ -635,23 +635,34 @@ def test_api_forecast_semester_shape():
 
 def test_api_timetable_week_and_today():
     """GET /api/timetable/week covers 7 days from the same entries;
-    GET /api/timetable/today resolves overrides."""
+    GET /api/timetable/today resolves overrides.
+
+    The /week endpoint uses date.today() to determine the current week.
+    We mock date.today() to 2026-09-19 (Saturday) so the week is Sep 14-20,
+    which includes the Sep 14 holiday.
+    """
+    from unittest.mock import patch
+
     client, gen = _client()
     try:
-        week = client.get("/api/timetable/week")
-        assert week.status_code == 200, week.text
-        days = week.json()["days"]
-        assert len(days) == 7
-        monday = next(d for d in days if d["day_of_week"] == 0)
-        names = {c["subject_name"] for c in monday["classes"]}
-        # Sep 14 is a holiday → no classes (weekly fix now passes holidays).
-        assert monday["is_holiday"] is True, f"Monday Sep 14 should be holiday"
-        assert names == set(), f"Holiday Monday should have no classes, got {names}"
-        tuesday = next(d for d in days if d["day_of_week"] == 1)
-        tue_names = {c["subject_name"] for c in tuesday["classes"]}
-        assert len(tue_names) > 0, f"Normal Tuesday should have classes"
-        sunday = next(d for d in days if d["day_of_week"] == 6)
-        assert sunday["classes"] == []
+        with patch("app.routes.timetable._date") as mock_date:
+            mock_date.today.return_value = date(2026, 9, 19)
+            mock_date.side_effect = lambda *args, **kw: date(*args, **kw)
+
+            week = client.get("/api/timetable/week")
+            assert week.status_code == 200, week.text
+            days = week.json()["days"]
+            assert len(days) == 7
+            monday = next(d for d in days if d["day_of_week"] == 0)
+            names = {c["subject_name"] for c in monday["classes"]}
+            # Sep 14 is a holiday → no classes (weekly fix now passes holidays).
+            assert monday["is_holiday"] is True, f"Monday Sep 14 should be holiday"
+            assert names == set(), f"Holiday Monday should have no classes, got {names}"
+            tuesday = next(d for d in days if d["day_of_week"] == 1)
+            tue_names = {c["subject_name"] for c in tuesday["classes"]}
+            assert len(tue_names) > 0, f"Normal Tuesday should have classes"
+            sunday = next(d for d in days if d["day_of_week"] == 6)
+            assert sunday["classes"] == []
 
         today = client.get("/api/timetable/today?target_date=2026-10-06")
         assert today.status_code == 200, today.text

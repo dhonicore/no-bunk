@@ -605,54 +605,85 @@ def test_engine_batch_isolation():
 
 
 def test_api_weekly_holiday_in_current_week():
-    """API weekly endpoint: holiday in the current week shows no classes."""
+    """API weekly endpoint: holiday in the current week shows no classes.
+
+    The /week endpoint uses date.today() to determine the current week.
+    We mock date.today() to 2026-09-19 (Saturday) so the week is Sep 14-20,
+    which includes the Sep 14 holiday.
+    """
+    from unittest.mock import patch
+
     client, gen = _client()
     try:
-        resp = client.get("/api/timetable/week")
-        assert resp.status_code == 200, resp.text
-        days = resp.json()["days"]
-        # Monday (dow=0) is Sep 14 — a holiday in HOLIDAYS.
-        monday = next(d for d in days if d["day_of_week"] == 0)
-        assert monday["is_holiday"] is True, \
-            f"Monday Sep 14 should be holiday, got is_holiday={monday['is_holiday']}"
-        assert monday["classes"] == [], \
-            f"Holiday Monday should have no classes, got {len(monday['classes'])} classes"
-        print("  OK  API weekly: Monday (holiday) shows no classes + is_holiday=True")
+        with patch("app.routes.timetable._date") as mock_date:
+            mock_date.today.return_value = date(2026, 9, 19)
+            mock_date.side_effect = lambda *args, **kw: date(*args, **kw)
+
+            resp = client.get("/api/timetable/week")
+            assert resp.status_code == 200, resp.text
+            days = resp.json()["days"]
+            # Monday (dow=0) is Sep 14 — a holiday in HOLIDAYS.
+            monday = next(d for d in days if d["day_of_week"] == 0)
+            assert monday["is_holiday"] is True, \
+                f"Monday Sep 14 should be holiday, got is_holiday={monday['is_holiday']}"
+            assert monday["classes"] == [], \
+                f"Holiday Monday should have no classes, got {len(monday['classes'])} classes"
+            print("  OK  API weekly: Monday (holiday) shows no classes + is_holiday=True")
     finally:
         try: next(gen)
         except StopIteration: pass
 
 
 def test_api_weekly_normal_day_has_classes():
-    """API weekly endpoint: non-holiday weekday has classes."""
+    """API weekly endpoint: non-holiday weekday has classes.
+
+    Mock date.today() to 2026-09-19 (Saturday) so the week is Sep 14-20.
+    Tuesday (dow=1) is Sep 15 — not a holiday.
+    """
+    from unittest.mock import patch
+
     client, gen = _client()
     try:
-        resp = client.get("/api/timetable/week")
-        assert resp.status_code == 200, resp.text
-        days = resp.json()["days"]
-        # Tuesday (dow=1) is Sep 15 — not a holiday.
-        tuesday = next(d for d in days if d["day_of_week"] == 1)
-        assert tuesday["is_holiday"] is False
-        assert tuesday["is_override"] is False
-        assert len(tuesday["classes"]) > 0, "Normal Tuesday should have classes"
-        names = {c["subject_name"] for c in tuesday["classes"]}
-        assert "Math" in names or "OS" in names, f"Tuesday should have Math/OS, got {names}"
-        print("  OK  API weekly: normal Tuesday has classes")
+        with patch("app.routes.timetable._date") as mock_date:
+            mock_date.today.return_value = date(2026, 9, 19)
+            mock_date.side_effect = lambda *args, **kw: date(*args, **kw)
+
+            resp = client.get("/api/timetable/week")
+            assert resp.status_code == 200, resp.text
+            days = resp.json()["days"]
+            # Tuesday (dow=1) is Sep 15 — not a holiday.
+            tuesday = next(d for d in days if d["day_of_week"] == 1)
+            assert tuesday["is_holiday"] is False
+            assert tuesday["is_override"] is False
+            assert len(tuesday["classes"]) > 0, "Normal Tuesday should have classes"
+            names = {c["subject_name"] for c in tuesday["classes"]}
+            assert "Math" in names or "OS" in names, f"Tuesday should have Math/OS, got {names}"
+            print("  OK  API weekly: normal Tuesday has classes")
     finally:
         try: next(gen)
         except StopIteration: pass
 
 
 def test_api_weekly_sunday_empty():
-    """API weekly endpoint: Sunday always has no classes."""
+    """API weekly endpoint: Sunday always has no classes.
+
+    Mock date.today() to 2026-09-19 (Saturday) so the week is Sep 14-20.
+    Sunday (dow=6) is Sep 20.
+    """
+    from unittest.mock import patch
+
     client, gen = _client()
     try:
-        resp = client.get("/api/timetable/week")
-        assert resp.status_code == 200, resp.text
-        sunday = next(d for d in resp.json()["days"] if d["day_of_week"] == 6)
-        assert sunday["classes"] == []
-        assert sunday["is_holiday"] is False
-        print("  OK  API weekly: Sunday empty")
+        with patch("app.routes.timetable._date") as mock_date:
+            mock_date.today.return_value = date(2026, 9, 19)
+            mock_date.side_effect = lambda *args, **kw: date(*args, **kw)
+
+            resp = client.get("/api/timetable/week")
+            assert resp.status_code == 200, resp.text
+            sunday = next(d for d in resp.json()["days"] if d["day_of_week"] == 6)
+            assert sunday["classes"] == []
+            assert sunday["is_holiday"] is False
+            print("  OK  API weekly: Sunday empty")
     finally:
         try: next(gen)
         except StopIteration: pass
