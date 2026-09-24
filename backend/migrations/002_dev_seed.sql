@@ -108,12 +108,13 @@ ON CONFLICT DO NOTHING;
 -- own statement and are NOT visible here, so this block resolves the
 -- dev user and subjects from the real tables by literal ID instead.
 -- Safe to paste and run standalone in the SQL editor.
-INSERT INTO attendance_baselines (user_id, subject_id, conducted, present)
+INSERT INTO attendance_baselines (user_id, subject_id, conducted, present, as_of_date)
 SELECT
     'b0000000-0000-0000-0000-000000000001'::uuid,
     s.id,
     b.conducted,
-    b.present
+    b.present,
+    '2026-09-14'::date
 FROM subjects s
 JOIN (
     VALUES
@@ -133,6 +134,7 @@ WHERE s.semester_id = 'a0000000-0000-0000-0000-000000000001'::uuid
 ON CONFLICT (user_id, subject_id)
 DO UPDATE SET
     conducted = EXCLUDED.conducted,
-    present   = EXCLUDED.present;
+    present   = EXCLUDED.present,
+    as_of_date = EXCLUDED.as_of_date;
 
 COMMIT;

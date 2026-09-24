@@ -241,6 +241,7 @@ ovrs AS (
     INSERT INTO timetable_overrides (semester_id, override_date, override_type, target_day_of_week, notes)
     SELECT (SELECT semester_id FROM sem), o.override_date::date, o.override_type, o.target_day_of_week, o.notes
     FROM (VALUES
+        ('2026-09-25', 'off', NULL, 'TYL Technical Training Friday class cancelled'),
         ('2026-09-29', 'replace_day', 5, 'Saturday timetable'),
         ('2026-10-06', 'replace_day', 2, 'Wednesday timetable'),
         ('2026-10-19', 'replace_day', 5, 'Saturday timetable'),
