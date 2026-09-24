@@ -104,6 +104,35 @@ def _validate_scheduled_from_ctx(
         )
 
 
+def _check_baseline_overlap(db, user_id: str, subject_id: str, target_date: _date) -> None:
+    """
+    Check if the target date falls within the baseline coverage period.
+    If a baseline exists for this subject with as_of_date >= target_date,
+    the attendance for this date is already included in the baseline.
+    Raise 400 to prevent double-counting.
+    """
+    try:
+        baseline = (
+            db.table("attendance_baselines")
+            .select("as_of_date")
+            .eq("user_id", user_id)
+            .eq("subject_id", subject_id)
+            .execute()
+        )
+        if baseline.data and baseline.data[0].get("as_of_date"):
+            as_of = _date.fromisoformat(baseline.data[0]["as_of_date"])
+            if target_date <= as_of:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Attendance for {target_date.isoformat()} is already covered by baseline (up to {as_of.isoformat()}). Use onboarding to adjust past attendance.",
+                )
+    except HTTPException:
+        raise
+    except Exception:
+        # If baseline check fails for any reason, allow the record (fail open)
+        pass
+
+
 # ─── Baselines ───────────────────────────────────────────────
 
 
@@ -118,6 +147,7 @@ def set_baseline(
 
     # Validate conducted <= scheduled_count for each subject
     semester_id = user.get("semester_id")
+    as_of_date = _date.today()  # Baseline covers attendance up to today (inclusive)
     if semester_id:
         section = user.get("section", "A")
         batch = user.get("batch")
@@ -148,6 +178,7 @@ def set_baseline(
             "subject_id": b.subject_id,
             "conducted": b.conducted,
             "present": b.present,
+            "as_of_date": as_of_date.isoformat(),
         }
         existing = (
             db.table("attendance_baselines")
@@ -158,7 +189,7 @@ def set_baseline(
         )
         if existing.data:
             db.table("attendance_baselines").update(
-                {"conducted": b.conducted, "present": b.present}
+                {"conducted": b.conducted, "present": b.present, "as_of_date": as_of_date.isoformat()}
             ).eq("id", existing.data[0]["id"]).execute()
         else:
             rows.append(row)
@@ -222,7 +253,10 @@ def mark_record(
     _validate_subject_from_ctx(ctx, record.subject_id)
     _validate_scheduled_from_ctx(ctx, section, batch, record.subject_id, record.date)
 
-    # 4. Upsert record
+    # 4. Check baseline overlap — prevent double-counting
+    _check_baseline_overlap(db, user_id, record.subject_id, record.date)
+
+    # 5. Upsert record
     existing = (
         db.table("attendance_records")
         .select("id")
@@ -276,6 +310,10 @@ def mark_records_bulk(
     for r in payload.records:
         _validate_subject_from_ctx(ctx, r.subject_id)
         _validate_scheduled_from_ctx(ctx, section, batch, r.subject_id, r.date)
+
+    # Check baseline overlap for all records
+    for r in payload.records:
+        _check_baseline_overlap(db, user_id, r.subject_id, r.date)
 
     # Batch-fetch existing records for this user in one query instead of N queries
     dates = [r.date.isoformat() for r in payload.records]

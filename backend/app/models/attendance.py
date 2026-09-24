@@ -15,6 +15,7 @@ class AttendanceBaseline(BaseModel):
     subject_id: str
     conducted: int = Field(default=0, ge=0)
     present: int = Field(default=0, ge=0)
+    as_of_date: date | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

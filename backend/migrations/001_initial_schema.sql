@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS subjects (
 -- 4. ATTENDANCE BASELINES
 --    Mid-semester snapshot. One row per (user, subject).
 --    No fake historical records — future logs start from this point.
+--    as_of_date: the date up to which this baseline covers attendance.
+--    Attendance records for dates <= as_of_date are rejected to prevent double-counting.
 -- ──────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS attendance_baselines (
     id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -70,6 +72,7 @@ CREATE TABLE IF NOT EXISTS attendance_baselines (
     subject_id UUID NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
     conducted  INTEGER NOT NULL DEFAULT 0,  -- total classes before join
     present    INTEGER NOT NULL DEFAULT 0,  -- classes attended before join
+    as_of_date DATE,                        -- baseline covers attendance up to this date (inclusive)
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 
