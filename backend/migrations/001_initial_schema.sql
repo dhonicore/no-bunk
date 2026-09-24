@@ -152,10 +152,10 @@ CREATE INDEX IF NOT EXISTS idx_timetable_section ON timetable_entries (semester_
 -- ──────────────────────────────────────────────────────────
 -- 8. TIMETABLE OVERRIDES
 --    Per-date overrides for the recurring timetable.
---    Allows replacing a day, marking off, or custom schedule.
+--    Allows replacing a day, marking off, cancelling a specific subject, or custom schedule.
 -- ──────────────────────────────────────────────────────────
 DO $$ BEGIN
-    CREATE TYPE override_type AS ENUM ('replace_day', 'custom', 'off');
+    CREATE TYPE override_type AS ENUM ('replace_day', 'custom', 'off', 'cancel_subject');
 EXCEPTION
     WHEN duplicate_object THEN NULL;
 END $$;
@@ -166,6 +166,7 @@ CREATE TABLE IF NOT EXISTS timetable_overrides (
     override_date      DATE NOT NULL,
     override_type      override_type NOT NULL,
     target_day_of_week SMALLINT,                  -- for replace_day: which recurring day to use
+    subject_id         UUID REFERENCES subjects(id) ON DELETE CASCADE,  -- for cancel_subject: which subject to cancel
     notes              TEXT NOT NULL DEFAULT '',
     created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
 

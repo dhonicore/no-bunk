@@ -238,18 +238,18 @@ hols AS (
 
 -- ── TIMETABLE OVERRIDES ─────────────────────────────────────
 ovrs AS (
-    INSERT INTO timetable_overrides (semester_id, override_date, override_type, target_day_of_week, notes)
-    SELECT (SELECT semester_id FROM sem), o.override_date::date, o.override_type, o.target_day_of_week, o.notes
+    INSERT INTO timetable_overrides (semester_id, override_date, override_type, target_day_of_week, subject_id, notes)
+    SELECT (SELECT semester_id FROM sem), o.override_date::date, o.override_type, o.target_day_of_week, o.subject_id::uuid, o.notes
     FROM (VALUES
-        ('2026-09-25', 'off', NULL, 'TYL Technical Training Friday class cancelled'),
-        ('2026-09-29', 'replace_day', 5, 'Saturday timetable'),
-        ('2026-10-06', 'replace_day', 2, 'Wednesday timetable'),
-        ('2026-10-19', 'replace_day', 5, 'Saturday timetable'),
-        ('2026-10-22', 'replace_day', 5, 'Saturday timetable'),
-        ('2026-11-19', 'replace_day', 1, 'Tuesday timetable'),
-        ('2026-11-30', 'replace_day', 1, 'Tuesday timetable'),
-        ('2026-12-09', 'replace_day', 5, 'Saturday timetable')
-    ) AS o(override_date, override_type, target_day_of_week, notes)
+        ('2026-09-25', 'cancel_subject', NULL, (SELECT id FROM sub WHERE name = 'TYL – Technical Training'), 'TYL Technical Training Friday class cancelled'),
+        ('2026-09-29', 'replace_day', 5, NULL, 'Saturday timetable'),
+        ('2026-10-06', 'replace_day', 2, NULL, 'Wednesday timetable'),
+        ('2026-10-19', 'replace_day', 5, NULL, 'Saturday timetable'),
+        ('2026-10-22', 'replace_day', 5, NULL, 'Saturday timetable'),
+        ('2026-11-19', 'replace_day', 1, NULL, 'Tuesday timetable'),
+        ('2026-11-30', 'replace_day', 1, NULL, 'Tuesday timetable'),
+        ('2026-12-09', 'replace_day', 5, NULL, 'Saturday timetable')
+    ) AS o(override_date, override_type, target_day_of_week, subject_id, notes)
     ON CONFLICT DO NOTHING
 )
 

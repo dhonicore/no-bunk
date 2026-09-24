@@ -250,7 +250,7 @@ def _load_semester_context_from_db(db, semester_id: str) -> SemesterContext:
         try:
             data = (
                 db.table("timetable_overrides")
-                .select("override_date, override_type, target_day_of_week")
+                .select("override_date, override_type, target_day_of_week, subject_id")
                 .eq("semester_id", semester_id)
                 .execute()
                 .data

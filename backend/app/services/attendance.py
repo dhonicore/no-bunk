@@ -230,6 +230,9 @@ def effective_day_of_week(
     Returns None if the day is marked as 'off'.
     Returns the override target_day_of_week for 'replace_day'.
     Returns base_day_of_week if no override applies.
+
+    Note: 'cancel_subject' overrides do not affect day-of-week resolution;
+    they are handled during session filtering in resolve_today_schedule.
     """
     for o in overrides:
         o_date = o["override_date"] if isinstance(o, dict) else o.override_date
@@ -246,8 +249,8 @@ def effective_day_of_week(
             if target_dow is not None:
                 return target_dow
 
-        # "custom" overrides are handled at the route/service level,
-        # not by the engine. Engine only sees the resolved schedule.
+        # "custom" and "cancel_subject" overrides are handled at the
+        # route/service level or during session filtering, not here.
         break
 
     return base_day_of_week
@@ -271,7 +274,7 @@ def resolve_today_schedule(
     Resolve the effective timetable for a given date.
 
     Priority: blackout (exam/event) → holiday → off override →
-    replace_day override → recurring schedule.
+    replace_day override → recurring schedule → cancel_subject overrides.
 
     Each timetable row maps to EXACTLY ONE attendance session: a 2-hour
     lab block stored as one row resolves to one class, never two.
@@ -357,6 +360,21 @@ def resolve_today_schedule(
             "room": e.get("room", ""),
             "batch": e_batch,
         })
+
+    # 5. Apply cancel_subject overrides: remove cancelled subjects for this date
+    cancelled_subject_ids = set()
+    for o in overrides:
+        o_date = o["override_date"] if isinstance(o, dict) else o.override_date
+        o_type = o["override_type"] if isinstance(o, dict) else o.override_type
+        if o_date != target_date:
+            continue
+        if o_type == "cancel_subject":
+            o_subject_id = o.get("subject_id") if isinstance(o, dict) else o.subject_id
+            if o_subject_id:
+                cancelled_subject_ids.add(str(o_subject_id))
+
+    if cancelled_subject_ids:
+        result = [r for r in result if r.get("subject_id") not in cancelled_subject_ids]
 
     # Sort by start_time
     result.sort(key=lambda x: x.get("start_time", ""))
