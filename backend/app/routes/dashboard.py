@@ -10,7 +10,11 @@ from app.services.attendance import (
     subject_attendance,
     overall_attendance,
 )
-from app.services.semester import load_semester_context
+from app.services.semester import (
+    baseline_cutoffs,
+    count_records_after_cutoffs,
+    load_semester_context,
+)
 from app.routes.forecast import _resolve_target, _fetch_active_phase_by_date
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -63,7 +67,7 @@ def get_dashboard(
         try:
             return (
                 db.table("attendance_baselines")
-                .select("subject_id, conducted, present")
+                .select("subject_id, conducted, present, as_of_date")
                 .eq("user_id", user_id)
                 .execute()
             ).data
@@ -74,7 +78,7 @@ def get_dashboard(
         try:
             return (
                 db.table("attendance_records")
-                .select("subject_id, status")
+                .select("subject_id, status, date")
                 .eq("user_id", user_id)
                 .execute()
             ).data
@@ -116,17 +120,12 @@ def get_dashboard(
     # ── Build maps from user-specific data ──────────────────
     baseline_map: dict = {b["subject_id"]: b for b in baselines_result}
 
-    future_map: dict[str, dict] = {}
-    for rec in records_result:
-        sid = rec["subject_id"]
-        st = rec["status"]
-        if sid not in future_map:
-            future_map[sid] = {"conducted": 0, "present": 0}
-        if st == "cancelled":
-            continue
-        future_map[sid]["conducted"] += 1
-        if st == "present":
-            future_map[sid]["present"] += 1
+    # Attendance records only count when they fall strictly AFTER their own
+    # subject's baseline cutoff (record.date > baseline.as_of_date). The
+    # cutoff is per subject — a global date filter would wrongly drop records
+    # for subjects that have no baseline or a shorter coverage window.
+    cutoffs = baseline_cutoffs(baselines_result)
+    future_map: dict[str, dict] = count_records_after_cutoffs(records_result, cutoffs)
 
     # ── Calculate per-subject stats ──────────────────────────
     subject_stats = []

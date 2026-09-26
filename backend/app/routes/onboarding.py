@@ -4,7 +4,7 @@ from supabase import Client
 from app.core.database import get_user_db
 from app.core.auth import get_current_user_id, get_auth_claims
 from app.routes.users import ensure_user_exists
-from app.services.semester import load_semester_context
+from app.services.semester import baseline_as_of_date, load_semester_context
 
 router = APIRouter(prefix="/api/onboarding", tags=["onboarding"])
 
@@ -19,7 +19,15 @@ def get_scheduled_counts(
 ):
     """
     Calculate how many classes have been scheduled for each subject
-    from semester start to today, for the given section/batch.
+    from semester start through the baseline coverage cutoff, for the
+    given section/batch.
+
+    The cutoff is the last class day strictly BEFORE today (the same
+    value POST /api/attendance/baseline stores as as_of_date): a baseline
+    entered here covers attendance already completed, while today's
+    classes stay unmarked and are recorded individually in the app.
+    Counts beyond the cutoff would make `conducted` claim coverage the
+    baseline does not have.
 
     Reuses the existing timetable resolution engine.
     Labs count as 1 class (not 2 hours).
@@ -42,11 +50,13 @@ def get_scheduled_counts(
 
     semester_start = ctx.start_date
     today = date.today()
+    counts_through = baseline_as_of_date(ctx, user_section, user_batch, today)
 
     if today < semester_start:
         return {
             "semester_start": semester_start.isoformat(),
             "today": today.isoformat(),
+            "counts_through": counts_through.isoformat(),
             "subjects": [],
         }
 
@@ -55,6 +65,7 @@ def get_scheduled_counts(
         return {
             "semester_start": semester_start.isoformat(),
             "today": today.isoformat(),
+            "counts_through": counts_through.isoformat(),
             "subjects": [],
         }
 
@@ -62,7 +73,7 @@ def get_scheduled_counts(
     # Same source as remaining_classes: blackouts, holidays,
     # overrides and lab-batch resolution all apply. Labs count as
     # 1 class (one timetable row = one session).
-    subject_counts = ctx.past_counts(user_section, user_batch, today)
+    subject_counts = ctx.past_counts(user_section, user_batch, counts_through)
 
     # ── Build response ───────────────────────────────────────
     result_subjects = []
@@ -77,5 +88,6 @@ def get_scheduled_counts(
     return {
         "semester_start": semester_start.isoformat(),
         "today": today.isoformat(),
+        "counts_through": counts_through.isoformat(),
         "subjects": result_subjects,
     }

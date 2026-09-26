@@ -6,6 +6,10 @@ class Settings(BaseSettings):
     supabase_url: str = ""
     supabase_key: str = ""
     supabase_jwt_secret: str = ""
+    # Server-only key for scripts/backfill_baseline_as_of.py (RLS would hide
+    # other users' rows from supabase_key). Declared so .env / the platform may
+    # define it without breaking startup — never read by the app itself.
+    supabase_service_role_key: str = ""
     google_client_id: str = ""
     google_client_secret: str = ""
     gemini_api_key: str = ""
@@ -15,7 +19,9 @@ class Settings(BaseSettings):
     # Example: "https://app.nobunk.com,https://www.nobunk.com"
     cors_origins: str = ""
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    # Unknown keys (platform-injected env vars, future script-only settings)
+    # must never crash the app at import time.
+    model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -11,7 +11,12 @@ from app.models.attendance import (
     AttendanceBaselineBulk,
 )
 from app.services.attendance import is_holiday, effective_day_of_week
-from app.services.semester import load_semester_context, SemesterContext
+from app.services.semester import (
+    SemesterContext,
+    baseline_as_of_date,
+    baseline_created_date,
+    load_semester_context,
+)
 
 router = APIRouter(prefix="/api/attendance", tags=["attendance"])
 
@@ -24,23 +29,38 @@ def _validate_user(db, user_id: str, claims: dict | None = None) -> dict:
     return ensure_user_exists(db, user_id, claims or {})
 
 
-def _count_scheduled_classes(db, semester_id: str, section: str, batch: str | None) -> dict[str, int]:
+def _parse_iso_date(value) -> _date | None:
+    """Parse an ISO date value (YYYY-MM-DD) → date, or None if unusable."""
+    if not value:
+        return None
+    try:
+        return _date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def _count_scheduled_classes(
+    db, semester_id: str, section: str, batch: str | None, through: _date | None = None
+) -> dict[str, int]:
     """
-    Count scheduled classes per subject from semester start to today.
+    Count scheduled classes per subject from semester start through `through`
+    (default: today).
 
     Delegates to the single semester schedule engine (blackouts,
     holidays, overrides, lab-batch resolution included) — the same
-    source that produces remaining_classes.
+    source that produces remaining_classes. Kept as the one-line bridge
+    for callers that do not already hold a SemesterContext.
     """
-    today = _date.today()
+    if through is None:
+        through = _date.today()
     try:
         ctx = load_semester_context(db, semester_id)
     except ValueError:
         return {}
-    if today < ctx.start_date:
+    if through < ctx.start_date:
         return {}
     try:
-        return ctx.past_counts(section, batch, today)
+        return ctx.past_counts(section, batch, through)
     except Exception:
         return {}
 
@@ -106,26 +126,64 @@ def _validate_scheduled_from_ctx(
 
 def _check_baseline_overlap(db, user_id: str, subject_id: str, target_date: _date) -> None:
     """
-    Check if the target date falls within the baseline coverage period.
-    If a baseline exists for this subject with as_of_date >= target_date,
-    the attendance for this date is already included in the baseline.
-    Raise 400 to prevent double-counting.
+    Reject attendance for a date already covered by this subject's baseline.
+
+    Covered means target_date <= baseline.as_of_date (the baseline covers
+    through as_of_date, INCLUSIVE — the record/baseline sides of the
+    invariant are exact complements). Recording there would count the same
+    class twice.
+
+    Legacy rows (as_of_date IS NULL, written before migration 006) are NOT
+    treated as "covers nothing" — that would silently let potentially
+    duplicated records through. They are ambiguous data pending backfill
+    (migrations/008 + scripts/backfill_baseline_as_of.py), so the safest
+    signal actually available is used: a baseline row created at T cannot
+    cover anything from its creation day onward, so only dates strictly
+    BEFORE the creation day are blocked. That blocks backdated inserts into
+    the covered window while never blocking day-to-day recording (creation
+    day is in the past for every legacy row). Rows missing both timestamps
+    fail closed until backfilled.
+
+    Errors anywhere else in the lookup still fail open so a DB hiccup can
+    never lock a user out of marking attendance.
     """
     try:
         baseline = (
             db.table("attendance_baselines")
-            .select("as_of_date")
+            .select("as_of_date, created_at")
             .eq("user_id", user_id)
             .eq("subject_id", subject_id)
             .execute()
         )
-        if baseline.data and baseline.data[0].get("as_of_date"):
-            as_of = _date.fromisoformat(baseline.data[0]["as_of_date"])
+        if not baseline.data:
+            return
+
+        row = baseline.data[0]
+        as_of = _parse_iso_date(row.get("as_of_date"))
+        if as_of is not None:
             if target_date <= as_of:
                 raise HTTPException(
                     status_code=400,
                     detail=f"Attendance for {target_date.isoformat()} is already covered by baseline (up to {as_of.isoformat()}). Use onboarding to adjust past attendance.",
                 )
+            return
+
+        # Legacy NULL as_of_date: no coverage date known — derive the safest
+        # bound from created_at instead of allowing everything.
+        created = baseline_created_date(row.get("created_at"))
+        if created is None:
+            raise HTTPException(
+                status_code=400,
+                detail="This subject's baseline has no coverage date (legacy data). "
+                       "It must be backfilled before attendance can be recorded for it.",
+            )
+        if target_date < created:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Attendance for {target_date.isoformat()} predates this subject's baseline "
+                       f"(created {created.isoformat()}, coverage date missing). Recording it here "
+                       "could double-count against the baseline.",
+            )
     except HTTPException:
         raise
     except Exception:
@@ -145,13 +203,36 @@ def set_baseline(
 ):
     user = _validate_user(db, user_id, get_auth_claims(request))
 
-    # Validate conducted <= scheduled_count for each subject
     semester_id = user.get("semester_id")
-    as_of_date = _date.today()  # Baseline covers attendance up to today (inclusive)
+
+    # Coverage cutoff: attendance ALREADY COMPLETED before tracking begins,
+    # i.e. the last class day strictly before today (holidays, overrides,
+    # blackouts and lab batches all apply — it comes from the same schedule
+    # engine as every other count). Today's sessions are left for the student
+    # to mark individually; covering them here would double-count them.
+    #
+    # ASSUMPTION: onboarding reports scheduled counts through this same cutoff
+    # (/api/onboarding/scheduled-counts), so `conducted` the client sends is
+    # exactly the coverage the baseline claims. Example: onboarding on
+    # 2026-09-14 (a holiday, after a week starting 2026-09-08) →
+    # as_of_date = 2026-09-12, the last day classes were actually held.
+    #
+    # No semester assigned → no schedule exists to derive a class day from;
+    # keep today (such a baseline cannot cover any class anyway).
+    as_of_date = _date.today()
     if semester_id:
         section = user.get("section", "A")
         batch = user.get("batch")
-        scheduled = _count_scheduled_classes(db, semester_id, section, batch)
+        try:
+            ctx = load_semester_context(db, semester_id)
+        except ValueError:
+            ctx = None
+
+        if ctx is not None:
+            as_of_date = baseline_as_of_date(ctx, section, batch, _date.today())
+
+        # `conducted` may only cover classes held through the cutoff.
+        scheduled = _count_scheduled_classes(db, semester_id, section, batch, as_of_date)
 
         # Fetch subject names for error messages
         try:
@@ -233,6 +314,15 @@ def mark_record(
     - Date has a scheduled class for user's section/batch
     - Date is not a holiday or off day
     - Status is present or absent
+
+    TODO(slot-level attendance) — OUT OF SCOPE FOR THE BASELINE FIX:
+    the (user_id, subject_id, date) key collapses two same-day sessions of
+    one subject into a single row. Friday has Java at 08:00-09:00 AND
+    11:20-12:20, so only one of them can ever be stored — this is why the
+    app can report 47 conducted where the ERP reports 48. Fixing it needs a
+    slot/session discriminator on attendance_records (schema change);
+    tracked separately — see tests/test_attendance_optimization.py::
+    test_multi_session_day_shares_single_record for the current contract.
     """
     # 1. Validate user
     user = _validate_user(db, user_id, get_auth_claims(request))

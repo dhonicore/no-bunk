@@ -30,11 +30,37 @@ import time as _time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date as _date
+from datetime import datetime as _datetime
+from datetime import timezone as _timezone
 from datetime import timedelta as _timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from app.services import attendance as engine
+
+
+# Institution timezone (CMRIT, Asia/Kolkata). A baseline's creation DAY is the
+# calendar day the student experienced, not the UTC day the row happened to
+# land in — used only when deriving a legacy (NULL as_of_date) coverage bound.
+_LOCAL_TZ = ZoneInfo("Asia/Kolkata")
+
+
+def baseline_created_date(created_at) -> _date | None:
+    """Local (Asia/Kolkata) calendar date of a baseline row's created_at."""
+    if not created_at:
+        return None
+    try:
+        if isinstance(created_at, _datetime):
+            dt = created_at
+        else:
+            dt = _datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        # Supabase TIMESTAMPTZ is stored in UTC; a naive value means UTC.
+        dt = dt.replace(tzinfo=_timezone.utc)
+    return dt.astimezone(_LOCAL_TZ).date()
 
 
 # ── In-process TTL cache for SemesterContext ─────────────────────
@@ -83,6 +109,78 @@ def _to_date(value):
     if isinstance(value, str):
         return _date.fromisoformat(value)
     return value
+
+
+def _safe_date(value):
+    """Best-effort date parse — returns None instead of raising."""
+    if value is None:
+        return None
+    try:
+        return _to_date(value)
+    except (ValueError, TypeError):
+        return None
+
+
+# ── Baseline cutoff semantics ─────────────────────────────────
+#
+# Invariant (one line, both sides of the product must obey it):
+#
+#     attendance_records count toward a subject's totals ONLY when
+#         record.date > baseline.as_of_date
+#
+# The baseline itself covers attendance through as_of_date (INCLUSIVE).
+# The cutoff is PER SUBJECT — baselines are per subject, never global.
+# A subject with no baseline row is never filtered (records count as
+# before). A baseline row with as_of_date IS NULL is legacy data written
+# before migration 006: no cutoff is known for it, so records are counted
+# as-is and the row is a candidate for the backfill (migrations/008 +
+# scripts/backfill_baseline_as_of.py) — NULL is never treated as "covers
+# nothing" in the write path, see _check_baseline_overlap.
+
+
+def baseline_cutoffs(baselines) -> dict[str, "_date | None"]:
+    """subject_id → as_of_date for every baseline row (None = legacy NULL)."""
+    cutoffs: dict[str, _date | None] = {}
+    for b in baselines or []:
+        sid = b.get("subject_id")
+        if not sid:
+            continue
+        cutoffs[sid] = _safe_date(b.get("as_of_date"))
+    return cutoffs
+
+
+def count_records_after_cutoffs(records, cutoffs, subject_ids=None) -> dict[str, dict]:
+    """
+    Aggregate attendance records into {subject_id: {conducted, present}}.
+
+    Rules (identical for dashboard totals and forecast totals):
+      - cancelled records never count;
+      - a record counts only when record.date > cutoffs.get(subject_id);
+      - subjects missing from `cutoffs` have no baseline → always count;
+      - an unparseable record date is counted (fail open — never lose data);
+      - `subject_ids` (optional) restricts which subjects are returned.
+    """
+    allowed = None if subject_ids is None else set(subject_ids)
+    totals: dict[str, dict] = {}
+    if allowed is not None:
+        totals = {sid: {"conducted": 0, "present": 0} for sid in allowed}
+
+    for r in records or []:
+        sid = r.get("subject_id")
+        if not sid or (allowed is not None and sid not in allowed):
+            continue
+        if r.get("status") == "cancelled":
+            continue
+        cutoff = (cutoffs or {}).get(sid)
+        if cutoff is not None:
+            rec_date = _safe_date(r.get("date"))
+            if rec_date is not None and rec_date <= cutoff:
+                continue  # already covered by the baseline
+        bucket = totals.setdefault(sid, {"conducted": 0, "present": 0})
+        bucket["conducted"] += 1
+        if r.get("status") == "present":
+            bucket["present"] += 1
+    return totals
 
 
 @dataclass
@@ -147,6 +245,49 @@ class SemesterContext:
         if start > self.end_date:
             return []
         return self.sessions_between(start, self.end_date, section, batch)
+
+    def last_completed_session(self, section: str, batch: str | None, before: _date) -> _date | None:
+        """
+        Last date STRICTLY BEFORE `before` holding ≥1 attendance-bearing
+        session for this section/batch. None when nothing has been held yet.
+
+        This is "the last class day that has already finished" — the cutoff
+        a baseline created on `before` should cover.
+        """
+        before = _to_date(before)
+        if before is None:
+            return None
+        end = before - _timedelta(days=1)
+        if end < self.start_date:
+            return None
+        latest = None
+        for sess in self.sessions_between(self.start_date, end, section, batch):
+            d = _safe_date(sess.get("date"))
+            if d is not None and (latest is None or d > latest):
+                latest = d
+        return latest
+
+
+def baseline_as_of_date(ctx: SemesterContext, section: str, batch: str | None, today: _date) -> _date:
+    """
+    Coverage cutoff (attendance_baselines.as_of_date) for a baseline created
+    on `today`.
+
+    ASSUMPTION (documented product rule): a baseline created during
+    onboarding represents attendance already COMPLETED before tracking
+    begins, so it covers through the last class day strictly BEFORE today.
+    Sessions held today are still the student's to mark individually —
+    covering them in the baseline would count them twice once they are
+    recorded in-app.
+
+    When no session has been held yet (onboarding on/before the semester
+    start), returns the day before semester start: a cutoff that covers
+    nothing, which is exactly what the baseline can claim.
+    """
+    last = ctx.last_completed_session(section, batch, today)
+    if last is not None:
+        return last
+    return ctx.start_date - _timedelta(days=1)
 
 
 def load_semester_context(db, semester_id: str) -> SemesterContext:
@@ -339,7 +480,8 @@ def load_attendance_totals(db, user_id: str, subject_ids: list) -> dict:
     Per-subject (present, conducted) totals = baselines + records.
 
     Cancelled records are excluded. Returns {subject_id: {"present": int,
-    "conducted": int}}. Same composition rule as the dashboard.
+    "conducted": int}}. Same composition rule as the dashboard: records only
+    count after their subject's baseline cutoff (record.date > as_of_date).
 
     The two DB reads (baselines + records) run in parallel.
     """
@@ -349,75 +491,7 @@ def load_attendance_totals(db, user_id: str, subject_ids: list) -> dict:
         try:
             return (
                 db.table("attendance_baselines")
-                .select("subject_id, conducted, present")
-                .eq("user_id", user_id)
-                .execute()
-                .data
-                or []
-            )
-        except Exception:
-            return []
-
-    def _fetch_records():
-        try:
-            return (
-                db.table("attendance_records")
-                .select("subject_id, status")
-                .eq("user_id", user_id)
-                .execute()
-                .data
-                or []
-            )
-        except Exception:
-            return []
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        baselines_future = pool.submit(_fetch_baselines)
-        records_future = pool.submit(_fetch_records)
-        baselines = baselines_future.result()
-        records = records_future.result()
-
-    for b in baselines:
-        sid = b.get("subject_id")
-        if sid in totals:
-            totals[sid]["conducted"] += int(b.get("conducted", 0) or 0)
-            totals[sid]["present"] += int(b.get("present", 0) or 0)
-
-    for r in records:
-        sid = r.get("subject_id")
-        if sid not in totals:
-            continue
-        if r.get("status") == "cancelled":
-            continue
-        totals[sid]["conducted"] += 1
-        if r.get("status") == "present":
-            totals[sid]["present"] += 1
-
-    return totals
-
-
-def load_attendance_totals_and_today_status(
-    db, user_id: str, subject_ids: list, today: str
-) -> tuple[dict, dict[str, str]]:
-    """
-    Combined fetch: per-subject totals + today's recorded status.
-
-    Replaces the pattern of calling load_attendance_totals() and then
-    separately querying attendance_records for a specific date — the two
-    independent DB reads (baselines + records) run in parallel, and the
-    full records result is reused to derive today's per-subject status.
-
-    Returns (totals, recorded) where:
-      - totals: {subject_id: {"present": int, "conducted": int}}
-      - recorded: {subject_id: status_string} for records on `today`
-    """
-    totals = {sid: {"present": 0, "conducted": 0} for sid in subject_ids}
-
-    def _fetch_baselines():
-        try:
-            return (
-                db.table("attendance_baselines")
-                .select("subject_id, conducted, present")
+                .select("subject_id, conducted, present, as_of_date")
                 .eq("user_id", user_id)
                 .execute()
                 .data
@@ -445,24 +519,96 @@ def load_attendance_totals_and_today_status(
         baselines = baselines_future.result()
         records = records_future.result()
 
-    recorded: dict[str, str] = {}
-    for b in baselines:
+    return compose_totals(subject_ids, baselines, records)
+
+
+def compose_totals(subject_ids: list, baselines: list, records: list) -> dict:
+    """
+    baselines + records → {subject_id: {"present", "conducted"}}.
+
+    The single composition rule shared by the dashboard and both forecast
+    totals: every baseline adds its own (conducted, present); a record counts
+    only when record.date > that subject's baseline as_of_date.
+    """
+    totals = {sid: {"present": 0, "conducted": 0} for sid in subject_ids}
+
+    for b in baselines or []:
         sid = b.get("subject_id")
         if sid in totals:
             totals[sid]["conducted"] += int(b.get("conducted", 0) or 0)
             totals[sid]["present"] += int(b.get("present", 0) or 0)
 
-    for r in records:
+    cutoffs = baseline_cutoffs(baselines)
+    for sid, bucket in count_records_after_cutoffs(records, cutoffs, subject_ids).items():
+        totals[sid]["conducted"] += bucket["conducted"]
+        totals[sid]["present"] += bucket["present"]
+
+    return totals
+
+
+def load_attendance_totals_and_today_status(
+    db, user_id: str, subject_ids: list, today: str
+) -> tuple[dict, dict[str, str]]:
+    """
+    Combined fetch: per-subject totals + today's recorded status.
+
+    Replaces the pattern of calling load_attendance_totals() and then
+    separately querying attendance_records for a specific date — the two
+    independent DB reads (baselines + records) run in parallel, and the
+    full records result is reused to derive today's per-subject status.
+
+    Totals use exactly the same baseline-cutoff composition as
+    load_attendance_totals() and the dashboard.
+
+    Returns (totals, recorded) where:
+      - totals: {subject_id: {"present": int, "conducted": int}}
+      - recorded: {subject_id: status_string} for records on `today`
+    """
+    def _fetch_baselines():
+        try:
+            return (
+                db.table("attendance_baselines")
+                .select("subject_id, conducted, present, as_of_date")
+                .eq("user_id", user_id)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            return []
+
+    def _fetch_records():
+        try:
+            return (
+                db.table("attendance_records")
+                .select("subject_id, status, date")
+                .eq("user_id", user_id)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        baselines_future = pool.submit(_fetch_baselines)
+        records_future = pool.submit(_fetch_records)
+        baselines = baselines_future.result()
+        records = records_future.result()
+
+    totals = compose_totals(subject_ids, baselines, records)
+
+    recorded: dict[str, str] = {}
+    for r in records or []:
         sid = r.get("subject_id")
-        if sid not in totals:
+        if not sid or sid not in totals or sid in recorded:
             continue
         if r.get("status") == "cancelled":
-            continue
-        totals[sid]["conducted"] += 1
-        if r.get("status") == "present":
-            totals[sid]["present"] += 1
-        # Derive today's recorded status from the same records fetch.
-        if r.get("date") == today and sid not in recorded:
+            continue  # a cancelled class shows as "not recorded", not a status
+        # Today's mark is a UI signal, not a total: show whatever was
+        # recorded today regardless of the baseline cutoff (today is always
+        # after the cutoff for baselines created through onboarding).
+        if r.get("date") == today:
             recorded[sid] = r.get("status", "")
 
     return totals, recorded
