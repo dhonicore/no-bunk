@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from datetime import date as _date
 from datetime import timedelta as _timedelta
 
+import httpx
+
 from app.services import attendance as engine
 
 
@@ -233,18 +235,20 @@ def _load_semester_context_from_db(db, semester_id: str) -> SemesterContext:
             return []
 
     def _fetch_holidays():
-        try:
-            raw = (
-                db.table("holidays").select("date").eq("semester_id", semester_id).execute().data
-                or []
-            )
-            return [
-                {"date": _to_date(h.get("date"))}
-                for h in raw
-                if h.get("date") is not None
-            ]
-        except Exception:
-            return []
+        for attempt in (1, 2):
+            try:
+                raw = (
+                    db.table("holidays").select("date").eq("semester_id", semester_id).execute().data
+                    or []
+                )
+                return [
+                    {"date": _to_date(h.get("date"))}
+                    for h in raw
+                    if h.get("date") is not None
+                ]
+            except httpx.RequestError:
+                if attempt == 2:
+                    raise
 
     def _fetch_overrides():
         try:

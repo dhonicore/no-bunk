@@ -34,6 +34,9 @@ Usage:
 
 import math
 from datetime import date
+from types import SimpleNamespace
+
+import httpx
 
 from app.services import attendance as engine
 from app.services.semester import SemesterContext
@@ -674,3 +677,181 @@ def test_api_timetable_week_and_today():
             next(gen)
         except StopIteration:
             pass
+
+
+# ════════════════════════════════════════════════════════════════════════
+# REGRESSION TESTS: Holiday fetch reliability (fail-closed)
+# ════════════════════════════════════════════════════════════════════════
+
+class _FailingFakeTable:
+    """A fake table that can be configured to fail on specific calls."""
+    
+    def __init__(self, db, name, fail_state: dict | None = None):
+        self._db = db
+        self._table = name
+        self._fail_state = fail_state or {}
+        self._filters = {}
+        self._in_filters = {}
+        self._updates = None
+        self._insert_rows = None
+        self._deletes = False
+
+    def select(self, cols):
+        self._cols = cols
+        return self
+
+    def eq(self, key, value):
+        self._filters[key] = value
+        return self
+
+    def in_(self, key, values):
+        self._in_filters[key] = values
+        return self
+
+    def insert(self, rows):
+        self._insert_rows = rows if isinstance(rows, list) else [rows]
+        return self
+
+    def update(self, data):
+        self._updates = data
+        return self
+
+    def delete(self):
+        self._deletes = True
+        return self
+
+    def execute(self):
+        # Use shared failure state across all table instances
+        fail_on = self._fail_state.get("fail_on", set())
+        fail_after = self._fail_state.get("fail_after", 0)
+        
+        if self._table in fail_on:
+            # Increment shared call counter for this table
+            counter_key = f"_call_count_{self._table}"
+            current = self._fail_state.get(counter_key, 0) + 1
+            self._fail_state[counter_key] = current
+            if current <= fail_after:
+                raise httpx.RequestError(f"Transient failure on {self._table} (attempt {current})")
+        
+        rows = self._db.store.setdefault(self._table, [])
+        matched = [
+            r for r in rows
+            if all(r.get(k) == v for k, v in self._filters.items())
+            and all(k in self._in_filters and r.get(k) in self._in_filters[k]
+                    for k in self._in_filters)
+        ]
+        
+        if getattr(self, "_deletes", False):
+            removed = [dict(r) for r in matched]
+            for r in matched:
+                rows.remove(r)
+            return SimpleNamespace(data=removed)
+        
+        if self._insert_rows is not None:
+            for r in self._insert_rows:
+                r.setdefault(
+                    "id",
+                    f"fake-{r.get('user_id', '')}-{r.get('subject_id', '')}-{r.get('date', '')}-{len(rows)}",
+                )
+                rows.append(r)
+            return SimpleNamespace(data=[dict(r) for r in self._insert_rows])
+        
+        if self._updates is not None:
+            for r in matched:
+                r.update(self._updates)
+            return SimpleNamespace(data=[dict(r) for r in matched])
+        
+        return SimpleNamespace(data=[dict(r) for r in matched])
+
+
+class _FailingFakeDB:
+    """In-memory Supabase client that can simulate transient failures."""
+    
+    def __init__(self, store=None, fail_on: set[str] | None = None, fail_after: int = 0):
+        self.store: dict = store or {}
+        self.query_count = 0
+        self._fail_state = {"fail_on": fail_on or set(), "fail_after": fail_after}
+
+    def table(self, name):
+        self.query_count += 1
+        return _FailingFakeTable(self, name, self._fail_state)
+
+
+def _make_test_store():
+    """Create a minimal test store with all required tables."""
+    store = {}
+    store["semester_config"] = [{"id": "test-sem", "start_date": "2026-09-08", "end_date": "2026-12-31"}]
+    store["timetable_entries"] = [
+        {"semester_id": "test-sem", "section": "A", "batch": None, "day_of_week": 0,
+         "subject_id": "math", "start_time": "10:00", "end_time": "11:00"}
+    ]
+    store["holidays"] = [{"id": "h1", "semester_id": "test-sem", "date": "2026-10-02"}]
+    store["timetable_overrides"] = []
+    store["events"] = []
+    store["subjects"] = [{"id": "math", "semester_id": "test-sem", "name": "Math", "is_lab": False}]
+    return store
+
+
+def test_fetch_holidays_success():
+    """Test 1: A successful holiday query returns the expected parsed holiday dates."""
+    from app.services.semester import _load_semester_context_from_db
+    
+    store = _make_test_store()
+    db = _FailingFakeDB(store)
+    
+    ctx = _load_semester_context_from_db(db, "test-sem")
+    
+    assert len(ctx.holidays) == 1
+    assert ctx.holidays[0]["date"] == date(2026, 10, 2)
+    assert db.query_count >= 5  # semester_config + 5 parallel fetches
+
+
+def test_fetch_holidays_transient_failure_then_success():
+    """Test 2: If the first query raises an exception and the second succeeds,
+    the query is attempted twice and the successful data is returned."""
+    from app.services.semester import _load_semester_context_from_db
+    
+    store = _make_test_store()
+    # Fail on first call to holidays table, succeed on second
+    db = _FailingFakeDB(store, fail_on={"holidays"}, fail_after=1)
+    
+    ctx = _load_semester_context_from_db(db, "test-sem")
+    
+    assert len(ctx.holidays) == 1
+    assert ctx.holidays[0]["date"] == date(2026, 10, 2)
+    # The important thing: it succeeded and returned the holiday data after retry
+
+
+def test_fetch_holidays_repeated_failure_propagates():
+    """Test 3: If both attempts fail, the exception is propagated;
+    _fetch_holidays() does NOT return []; the caller cannot mistake the failure for "zero holidays"."""
+    from app.services.semester import _load_semester_context_from_db
+    
+    store = _make_test_store()
+    # Fail on all calls to holidays table (both attempts)
+    db = _FailingFakeDB(store, fail_on={"holidays"}, fail_after=2)
+    
+    try:
+        _load_semester_context_from_db(db, "test-sem")
+        assert False, "Expected exception to be raised"
+    except httpx.RequestError as e:
+        assert "Transient failure on holidays" in str(e)
+
+
+def test_semester_context_holiday_failure_propagates():
+    """Test 4: Integration - a holiday-fetch failure cannot produce a valid-looking
+    SemesterContext with holidays=[]; the exception propagates to the caller."""
+    from app.services.semester import _load_semester_context_from_db
+    
+    store = _make_test_store()
+    # Fail on holidays table
+    db = _FailingFakeDB(store, fail_on={"holidays"}, fail_after=2)
+    
+    try:
+        ctx = _load_semester_context_from_db(db, "test-sem")
+        # If we get here, the context was created - check it doesn't have empty holidays
+        # This should not happen with the fix
+        assert False, f"Expected exception, but got context with holidays={ctx.holidays}"
+    except httpx.RequestError:
+        # Expected - exception propagated
+        pass
