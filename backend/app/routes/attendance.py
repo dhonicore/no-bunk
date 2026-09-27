@@ -343,10 +343,7 @@ def mark_record(
     _validate_subject_from_ctx(ctx, record.subject_id)
     _validate_scheduled_from_ctx(ctx, section, batch, record.subject_id, record.date)
 
-    # 4. Check baseline overlap — prevent double-counting
-    _check_baseline_overlap(db, user_id, record.subject_id, record.date)
-
-    # 5. Upsert record
+    # 4. Check if record already exists (upsert by user_id, subject_id, date)
     existing = (
         db.table("attendance_records")
         .select("id")
@@ -356,6 +353,13 @@ def mark_record(
         .execute()
     )
 
+    # 5. Baseline overlap check — only for NEW records (INSERT).
+    # Updating an existing record does not change conducted count,
+    # so it cannot double-count against the baseline.
+    if not existing.data:
+        _check_baseline_overlap(db, user_id, record.subject_id, record.date)
+
+    # 6. Upsert record
     if existing.data:
         result = (
             db.table("attendance_records")
