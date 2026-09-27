@@ -20,12 +20,17 @@ interface User {
   batch: string;
   onboarded: boolean;
   attendance_target: number;
+  target_floor: number;
+  target_goal: number;
 }
 
-interface AuthContextValue {
+interface AuthStateContextValue {
   status: AuthStatus;
   user: User | null;
   conflict: string | null;
+}
+
+interface AuthActionsContextValue {
   login: () => Promise<void>;
   logout: () => Promise<void>;
   completeOnboarding: () => void;
@@ -33,7 +38,8 @@ interface AuthContextValue {
   setAttendanceTarget: (target: number) => void;
 }
 
-const AuthContext = createContext<AuthContextValue | null>(null);
+const AuthStateContext = createContext<AuthStateContextValue | null>(null);
+const AuthActionsContext = createContext<AuthActionsContextValue | null>(null);
 
 export class ConflictError extends Error {
   constructor(message: string) {
@@ -61,7 +67,7 @@ async function fetchProfileWithToken(
   });
 
   if (res.status === 404) {
-    return { id: userId, name: "", email: "", section: "", batch: "", onboarded: false, attendance_target: 85 };
+    return { id: userId, name: "", email: "", section: "", batch: "", onboarded: false, attendance_target: 85, target_floor: 85, target_goal: 85 };
   }
 
   if (res.status === 409) {
@@ -87,6 +93,8 @@ async function fetchProfileWithToken(
     batch: profile.batch ?? "",
     onboarded: profile.onboarded ?? false,
     attendance_target: Number(profile.attendance_target ?? 85),
+    target_floor: Number(profile.target_floor ?? profile.attendance_target ?? 85),
+    target_goal: Number(profile.target_goal ?? profile.attendance_target ?? 85),
   };
 }
 
@@ -140,6 +148,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             batch: "",
             onboarded: false,
             attendance_target: 85,
+            target_floor: 85,
+            target_goal: 85,
           });
           setStatus("authenticated");
         }
@@ -190,30 +200,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setAttendanceTarget = useCallback((target: number) => {
-    setUser((prev) => (prev ? { ...prev, attendance_target: target } : prev));
+    setUser((prev) => (prev ? { ...prev, attendance_target: target, target_goal: target } : prev));
   }, []);
 
-  const value = useMemo<AuthContextValue>(
-    () => ({
-      status,
-      user,
-      conflict,
-      login,
-      logout,
-      completeOnboarding,
-      refreshProfile,
-      setAttendanceTarget,
-    }),
-    [status, user, conflict, login, logout, completeOnboarding, refreshProfile, setAttendanceTarget],
+  const stateValue = useMemo<AuthStateContextValue>(
+    () => ({ status, user, conflict }),
+    [status, user, conflict],
+  );
+
+  const actionsValue = useMemo<AuthActionsContextValue>(
+    () => ({ login, logout, completeOnboarding, refreshProfile, setAttendanceTarget }),
+    [login, logout, completeOnboarding, refreshProfile, setAttendanceTarget],
   );
 
   return (
-    <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
+    <AuthStateContext.Provider value={stateValue}>
+      <AuthActionsContext.Provider value={actionsValue}>
+        {children}
+      </AuthActionsContext.Provider>
+    </AuthStateContext.Provider>
   );
 }
 
-export function useAuth(): AuthContextValue {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error("useAuth must be used within AuthProvider");
+export function useAuthState(): AuthStateContextValue {
+  const ctx = useContext(AuthStateContext);
+  if (!ctx) throw new Error("useAuthState must be used within AuthProvider");
   return ctx;
+}
+
+export function useAuthActions(): AuthActionsContextValue {
+  const ctx = useContext(AuthActionsContext);
+  if (!ctx) throw new Error("useAuthActions must be used within AuthProvider");
+  return ctx;
+}
+
+// Backward compatibility
+export function useAuth(): AuthStateContextValue & AuthActionsContextValue {
+  const state = useAuthState();
+  const actions = useAuthActions();
+  return { ...state, ...actions };
 }

@@ -1,0 +1,58 @@
+"""
+Target resolution service.
+
+Computes the floor (enforced minimum) and goal (user preference) from
+phase config and user settings.
+"""
+
+from datetime import date as _date
+from supabase import Client
+
+
+def _fetch_active_phase_by_date(db: Client, semester_id: str, target_date: _date) -> dict | None:
+    """Return the phase whose date range contains target_date, or None."""
+    try:
+        result = (
+            db.table("phases")
+            .select("name, start_date, end_date, target_pct")
+            .eq("semester_id", semester_id)
+            .lte("start_date", target_date.isoformat())
+            .gte("end_date", target_date.isoformat())
+            .execute()
+        )
+        if result.data:
+            return result.data[0]
+    except Exception:
+        pass
+    return None
+
+
+def resolve_floor_and_goal(
+    db: Client, user_target: int, semester_id: str, target_date: _date
+) -> tuple[float, float]:
+    """
+    Resolve both floor (enforced minimum) and goal (user preference).
+
+    Returns (floor, goal) where:
+      - floor = phase.target_pct if active phase exists, else user_target (or 85)
+      - goal  = max(user_target, floor) if phase active, else floor
+    """
+    phase = _fetch_active_phase_by_date(db, semester_id, target_date)
+    if phase:
+        floor = float(phase["target_pct"])
+        goal = max(float(user_target), floor) if user_target > 0 else floor
+    else:
+        floor = float(user_target) if user_target > 0 else 85.0
+        goal = floor
+    return floor, goal
+
+
+def _resolve_target(
+    db: Client, user_target: int, semester_id: str, target_date: _date
+) -> float:
+    """
+    Backward-compatible single-target resolution.
+    Returns the floor value.
+    """
+    floor, _ = resolve_floor_and_goal(db, user_target, semester_id, target_date)
+    return floor

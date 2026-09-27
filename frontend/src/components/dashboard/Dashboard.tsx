@@ -35,7 +35,7 @@ function joinTodayClasses(
   target: number,
   local: LocalRecord = {},
 ): TodayClass[] {
-  return forecast.classes.map((c, i) => {
+  return forecast.classes.map((c, _i) => {
     const subj = subjects.find((s) => s.id === c.subject_id) ?? {
       id: c.subject_id,
       name: c.subject_name,
@@ -64,7 +64,7 @@ function joinTodayClasses(
           : c.can_bunk_today;
 
     return {
-      id: `${forecast.date}-${i}`,
+      id: `${c.subject_id}-${forecast.date}-${c.start_time}`,
       subject: { ...subj, name: c.subject_name, percentage: c.current_percentage, target },
       time: c.start_time,
       endTime: c.end_time,
@@ -87,6 +87,7 @@ export function Dashboard() {
   const navigate = useNavigate();
   useDocumentTitle("Home");
 
+  // Stable cache keys - invalidated explicitly on target change
   const dashQuery = useCachedQuery("dashboard", fetcherDashboard);
   const todayQuery = useCachedQuery("today-forecast", fetcherTodayForecast);
   const semesterQuery = useCachedQuery("semester-forecast", fetcherSemesterForecast);
@@ -142,7 +143,7 @@ export function Dashboard() {
   // each distinct dash.target allows one heal, and backend state is fixed
   // after the last PATCH, so this always terminates.
   // NOTE: this heals the *target* flow only. Record optimism (localRecords
-  // below) is intentionally never cleared by arrivals: the local value
+// below) is intentionally never cleared by arrivals: the local value
   // always equals the latest tap, and server data only ever lags it, so
   // clearing would flash stale states. Revert happens only on failure.
   const healFor = useRef<number | null>(null);
@@ -163,10 +164,10 @@ export function Dashboard() {
       lastSeenTarget.current = dash.target;
       dashQuery.refetch();
     }
-  }, [pendingTarget, dash, savingTarget, dashQuery]);
+  }, [pendingTarget, dash?.target, savingTarget, dashQuery.refetch]);
 
-  // Authoritative target: pending user choice > backend value > auth value
-  const effectiveTarget = pendingTarget ?? dash?.target ?? user?.attendance_target ?? 85;
+  // Authoritative target: pending user choice > backend goal > backend floor > auth value
+  const effectiveTarget = pendingTarget ?? dash?.target_goal ?? dash?.target_floor ?? user?.attendance_target ?? 85;
 
   // The visible numbers belong to dash.target until the refetch for the
   // newly selected target lands. While they differ, the forecast is stale:
@@ -213,7 +214,7 @@ export function Dashboard() {
   const handleTargetChange = useCallback(
     async (target: number) => {
       if (!dash || target === effectiveTarget || savingTarget) return;
-      const previousTarget = effectiveTarget;
+      const previousTarget = user?.attendance_target ?? effectiveTarget;
       if (soundOn) primeAudio();
       setPendingTarget(target);
       setSavingTarget(true);
@@ -232,10 +233,13 @@ export function Dashboard() {
         invalidateCache("semester-forecast");
         invalidateCache("upcoming-forecast");
         invalidateCache("user-profile");
-        dashQuery.refetch();
-        todayQuery.refetch();
-        semesterQuery.refetch();
-        upcomingQuery.refetch();
+        await Promise.all([
+          dashQuery.refetch(),
+          todayQuery.refetch(),
+          semesterQuery.refetch(),
+          upcomingQuery.refetch(),
+        ]);
+        setPendingTarget(null);
       } catch {
         setPendingTarget(null);
         setAttendanceTarget(previousTarget);
@@ -244,7 +248,7 @@ export function Dashboard() {
         setSavingTarget(false);
       }
     },
-    [dash, effectiveTarget, savingTarget, soundOn, setAttendanceTarget, dashQuery, todayQuery, semesterQuery, upcomingQuery],
+    [dash, user?.attendance_target, effectiveTarget, savingTarget, soundOn, setAttendanceTarget, dashQuery, todayQuery, semesterQuery, upcomingQuery],
   );
 
   const handleRecord = useCallback(
@@ -451,24 +455,36 @@ export function Dashboard() {
                 </span>
               )}
             </div>
+            {dash.target_floor !== dash.target_goal && (
+              <p className="text-[11px] font-medium text-warn mb-2">
+                Minimum: {dash.target_floor}% (phase floor)
+              </p>
+            )}
             <div className="flex gap-2">
-              {TARGETS.map((t) => (
-                <button
-                  key={t}
-                  onClick={() => handleTargetChange(t)}
-                  disabled={savingTarget}
-                  aria-pressed={effectiveTarget === t}
-                  className={cn(
-                    "nb-pressable nb-focusable flex-1 py-2 text-[13px] font-semibold rounded-lg",
-                    effectiveTarget === t
-                      ? "bg-ink text-bg"
-                      : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
-                    savingTarget && effectiveTarget !== t && "opacity-50 pointer-events-none",
-                  )}
-                >
-                  {t}%
-                </button>
-              ))}
+              {TARGETS.map((t) => {
+                const belowFloor = dash.target_floor !== dash.target_goal && t < dash.target_floor;
+                return (
+                  <button
+                    key={t}
+                    onClick={() => handleTargetChange(t)}
+                    disabled={savingTarget || belowFloor}
+                    aria-pressed={effectiveTarget === t}
+                    aria-disabled={belowFloor}
+                    title={belowFloor ? `Below phase minimum (${dash.target_floor}%)` : undefined}
+                    className={cn(
+                      "nb-pressable nb-focusable flex-1 py-2 text-[13px] font-semibold rounded-lg",
+                      effectiveTarget === t
+                        ? "bg-ink text-bg"
+                        : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
+                      (savingTarget && effectiveTarget !== t) || belowFloor
+                        ? "opacity-50 pointer-events-none"
+                        : "",
+                    )}
+                  >
+                    {t}%
+                  </button>
+                );
+              })}
             </div>
             {targetError && (
               <p role="alert" className="nb-fade text-[12px] font-medium text-danger mt-2">

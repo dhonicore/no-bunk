@@ -7,7 +7,7 @@ import {
   recordAttendance,
   deleteAttendance,
 } from "../lib/api";
-import { useCachedQuery, invalidateCache } from "../lib/useCachedQuery";
+import { useCachedQuery, invalidateCache, invalidateCacheStartingWith } from "../lib/useCachedQuery";
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../lib/sound";
 import { cn, formatTime } from "../lib/utils";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
@@ -329,14 +329,10 @@ export function History() {
           playConfirm();
           vibrateTick();
         }
-        for (const k of [
-          "dashboard",
-          "today-forecast",
-          "semester-forecast",
-          "upcoming-forecast",
-        ]) {
-          invalidateCache(k);
-        }
+        invalidateCacheStartingWith("dashboard");
+        invalidateCacheStartingWith("today-forecast");
+        invalidateCacheStartingWith("semester-forecast");
+        invalidateCacheStartingWith("upcoming-forecast");
         invalidateCache(`history-day:${selected}`);
         dayQuery.refetch();
       } catch {

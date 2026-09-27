@@ -16,6 +16,7 @@ from app.services.semester import (
     load_semester_context,
 )
 from app.routes.forecast import _resolve_target, _fetch_active_phase_by_date
+from app.services.target import resolve_floor_and_goal
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -113,9 +114,9 @@ def get_dashboard(
         baselines_result = baselines_future.result()
         records_result = records_future.result()
 
-    # Resolve target from active phase (by date) → user target → default.
+    # Resolve floor (enforced minimum) and goal (user preference).
     today = _date.today()
-    target = _resolve_target(db, user_target, semester_id, today)
+    floor, goal = resolve_floor_and_goal(db, user_target, semester_id, today)
 
     # ── Build maps from user-specific data ──────────────────
     baseline_map: dict = {b["subject_id"]: b for b in baselines_result}
@@ -139,7 +140,7 @@ def get_dashboard(
             baseline_present=bl["present"],
             future_conducted=fr["conducted"],
             future_present=fr["present"],
-            target_pct=target,
+            target_pct=floor,
         )
 
         subject_stats.append({
@@ -154,7 +155,9 @@ def get_dashboard(
 
     return {
         **overall,
-        "target": target,
+        "target": floor,
+        "target_floor": floor,
+        "target_goal": goal,
         "phase": {
             "name": phase.get("name", "Semester") if phase else "Semester",
             "start_date": phase.get("start_date", "") if phase else "",

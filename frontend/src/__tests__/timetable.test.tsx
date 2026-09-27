@@ -91,6 +91,8 @@ function todayPayload(
     effective_day: null,
     is_override: false,
     target: 85,
+    target_floor: 85,
+    target_goal: 85,
     classes: [],
     ...over,
   };

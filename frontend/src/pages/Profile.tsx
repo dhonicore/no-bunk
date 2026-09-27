@@ -1,11 +1,12 @@
 import { useState, useCallback } from "react";
 import { useAuth } from "../lib/auth";
-import { patchUser } from "../lib/api";
+import { patchUser, fetchDashboard, fetchTodayForecast, fetchSemesterForecast, fetchUpcomingForecast } from "../lib/api";
 import { cn } from "../lib/utils";
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../lib/sound";
 import { useTheme, type ThemeChoice } from "../lib/theme";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import { invalidateCache } from "../lib/useCachedQuery";
+import { useCachedQuery } from "../lib/useCachedQuery";
 
 const TARGETS = [75, 80, 85] as const;
 
@@ -19,12 +20,17 @@ export function Profile() {
   const [soundOn, setSoundOn] = useSoundEnabled();
   const { theme, setTheme } = useTheme();
 
+  // Fetch queries needed for cache invalidation + refetch
+  const dashQuery = useCachedQuery("dashboard", fetchDashboard);
+  const todayQuery = useCachedQuery("today-forecast", fetchTodayForecast);
+  const semesterQuery = useCachedQuery("semester-forecast", fetchSemesterForecast);
+  const upcomingQuery = useCachedQuery("upcoming-forecast", fetchUpcomingForecast);
+
   const handleTargetChange = useCallback(
     async (target: number) => {
-      // Optimistic highlight: the button responds immediately, matching
-      // the Dashboard behavior, and reverts if the save fails.
-      const current = pendingTarget ?? user?.attendance_target;
-      if (!user || savingTarget || target === current) return;
+      // effectiveTarget is the user's goal (target_goal), fallback to attendance_target
+      const effectiveTarget = pendingTarget ?? user?.target_goal ?? user?.attendance_target ?? 85;
+      if (!user || savingTarget || target === effectiveTarget) return;
       if (soundOn) primeAudio();
       setPendingTarget(target);
       setSavingTarget(true);
@@ -36,18 +42,28 @@ export function Profile() {
           playConfirm();
           vibrateTick();
         }
+        // Invalidate exact cache keys
         invalidateCache("dashboard");
         invalidateCache("today-forecast");
         invalidateCache("semester-forecast");
         invalidateCache("upcoming-forecast");
+        // Wait for refetches to complete before clearing pendingTarget
+        await Promise.all([
+          dashQuery.refetch(),
+          todayQuery.refetch(),
+          semesterQuery.refetch(),
+          upcomingQuery.refetch(),
+        ]);
+        setPendingTarget(null);
       } catch {
         setTargetError("Failed to save target. Please try again.");
+        // Revert to stored user preference
+        setAttendanceTarget(user.attendance_target);
       } finally {
-        setPendingTarget(null);
         setSavingTarget(false);
       }
     },
-    [user, savingTarget, pendingTarget, soundOn, setAttendanceTarget],
+    [user, savingTarget, pendingTarget, soundOn, setAttendanceTarget, dashQuery, todayQuery, semesterQuery, upcomingQuery],
   );
 
   const handleLogout = async () => {
@@ -69,7 +85,8 @@ export function Profile() {
     );
   }
 
-  const effectiveTarget = pendingTarget ?? user.attendance_target;
+  // effectiveTarget = goal (target_goal) with fallback
+  const effectiveTarget = pendingTarget ?? user.target_goal ?? user.attendance_target ?? 85;
 
   return (
     <div className="px-5 pt-6">
@@ -114,24 +131,34 @@ export function Profile() {
           <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider mb-3">
             Attendance Target
           </div>
+          {user.target_floor !== user.target_goal && (
+            <p className="text-[11px] font-medium text-warn mb-2">
+              Minimum: {user.target_floor}% (phase floor)
+            </p>
+          )}
           <div className="flex gap-2">
-            {TARGETS.map((t) => (
-              <button
-                key={t}
-                onClick={() => handleTargetChange(t)}
-                disabled={savingTarget}
-                aria-pressed={effectiveTarget === t}
-                className={cn(
-                  "nb-pressable nb-focusable flex-1 py-2.5 text-[13px] font-semibold rounded-lg",
-                  effectiveTarget === t
-                    ? "bg-ink text-bg"
-                    : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
-                  savingTarget && "opacity-50 pointer-events-none",
-                )}
-              >
-                {t}%
-              </button>
-            ))}
+            {TARGETS.map((t) => {
+              const belowFloor = user.target_floor !== user.target_goal && t < user.target_floor;
+              return (
+                <button
+                  key={t}
+                  onClick={() => handleTargetChange(t)}
+                  disabled={savingTarget || belowFloor}
+                  aria-pressed={effectiveTarget === t}
+                  aria-disabled={belowFloor}
+                  title={belowFloor ? `Below phase minimum (${user.target_floor}%)` : undefined}
+                  className={cn(
+                    "nb-pressable nb-focusable flex-1 py-2.5 text-[13px] font-semibold rounded-lg",
+                    effectiveTarget === t
+                      ? "bg-ink text-bg"
+                      : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
+                    (savingTarget || belowFloor) ? "opacity-50 pointer-events-none" : "",
+                  )}
+                >
+                  {t}%
+                </button>
+              );
+            })}
           </div>
           {targetError && (
             <p className="text-[12px] text-danger mt-2">{targetError}</p>

@@ -12,6 +12,31 @@ import {
 
 vi.mock('../lib/api', () => ({
   patchUser: vi.fn(),
+  fetchDashboard: vi.fn().mockResolvedValue({
+    overall_percentage: 0,
+    total_conducted: 0,
+    total_present: 0,
+    total_bunks_left: 0,
+    danger_count: 0,
+    total_subjects: 0,
+    target: 85,
+    target_floor: 85,
+    target_goal: 85,
+    phase: { name: 'Semester', start_date: '', end_date: '', target_pct: 85 },
+    subjects: [],
+  }),
+  fetchTodayForecast: vi.fn().mockResolvedValue({
+    date: '', section: '', batch: null, is_holiday: false, is_blackout: false,
+    blackout_title: null, effective_day: null, is_override: false,
+    target: 85, target_floor: 85, target_goal: 85, classes: [],
+  }),
+  fetchSemesterForecast: vi.fn().mockResolvedValue({
+    target: 85, target_floor: 85, target_goal: 85,
+    phase: { name: 'Semester', start_date: '', end_date: '', target_pct: 85 },
+    semester: { id: '', start_date: '', end_date: '' },
+    as_of: '', subjects: [], overall: {},
+  }),
+  fetchUpcomingForecast: vi.fn().mockResolvedValue({ days: [] }),
 }));
 
 vi.mock('../lib/supabase', () => ({

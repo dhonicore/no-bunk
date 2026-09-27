@@ -43,6 +43,14 @@ export function invalidateCache(key: string): void {
   cache.delete(key);
 }
 
+export function invalidateCacheStartingWith(prefix: string): void {
+  for (const key of cache.keys()) {
+    if (key.startsWith(prefix)) {
+      cache.delete(key);
+    }
+  }
+}
+
 export interface CachedQueryResult<T> {
   data: T | null;
   loading: boolean;

@@ -28,46 +28,13 @@ from app.services.semester import (
     load_attendance_totals_and_today_status,
     load_semester_context,
 )
+from app.services.target import (
+    _fetch_active_phase_by_date,
+    _resolve_target,
+    resolve_floor_and_goal,
+)
 
 router = APIRouter(prefix="/api/forecast", tags=["forecast"])
-
-
-def _fetch_active_phase_by_date(db, semester_id: str, target_date: _date) -> dict | None:
-    """Return the phase whose date range contains target_date, or None."""
-    try:
-        result = (
-            db.table("phases")
-            .select("name, start_date, end_date, target_pct")
-            .eq("semester_id", semester_id)
-            .lte("start_date", target_date.isoformat())
-            .gte("end_date", target_date.isoformat())
-            .execute()
-        )
-        if result.data:
-            return result.data[0]
-    except Exception:
-        pass
-    return None
-
-
-def _resolve_target(db, user_target: int, semester_id: str, target_date: _date) -> float:
-    """
-    Resolve the effective target percentage.
-
-    Priority:
-    1. Active phase target (phase whose date range contains target_date)
-    2. User's manually selected target
-    3. Default (85)
-
-    This ensures the target changes automatically at IAT boundaries
-    while attendance history continues uninterrupted.
-    """
-    phase = _fetch_active_phase_by_date(db, semester_id, target_date)
-    if phase:
-        return float(phase["target_pct"])
-    if user_target > 0:
-        return float(user_target)
-    return 85.0
 
 
 @router.get("/semester")
@@ -91,8 +58,8 @@ def get_semester_forecast(
         raise HTTPException(status_code=404, detail="Semester not found")
 
     today = _date.today()
-    # Resolve target from active phase (by date) → user target → default.
-    target = _resolve_target(db, user_target, semester_id, today)
+    # Resolve floor (enforced minimum) and goal (user preference).
+    floor, goal = resolve_floor_and_goal(db, user_target, semester_id, today)
 
     # Fetch phase for display label (matches the target's phase).
     phase = _fetch_active_phase_by_date(db, semester_id, today)
@@ -118,9 +85,9 @@ def get_semester_forecast(
         remaining = remaining_counts.get(sid, 0)
 
         # Current stats — identical composition to the dashboard.
-        current = engine.subject_attendance(conducted, present, 0, 0, target)
-        fc = engine.semester_forecast(present, conducted, remaining, target)
-        verdict = engine.can_bunk_next(present, conducted, target)
+        current = engine.subject_attendance(conducted, present, 0, 0, floor)
+        fc = engine.semester_forecast(present, conducted, remaining, floor)
+        verdict = engine.can_bunk_next(present, conducted, floor)
 
         nxt = next_by_subject.get(sid)
         subjects_out.append({
@@ -156,10 +123,12 @@ def get_semester_forecast(
         sum_conducted += conducted
         sum_remaining += remaining
 
-    overall_fc = engine.overall_forecast(sum_present, sum_conducted, sum_remaining, target)
+    overall_fc = engine.overall_forecast(sum_present, sum_conducted, sum_remaining, floor)
 
     return {
-        "target": target,
+        "target": floor,
+        "target_floor": floor,
+        "target_goal": goal,
         "phase": {
             "name": phase.get("name", "Semester") if phase else "Semester",
             "start_date": phase.get("start_date", "") if phase else "",
@@ -206,8 +175,8 @@ def get_today_forecast(
     except ValueError:
         raise HTTPException(status_code=404, detail="Semester not found")
 
-    # Resolve target from active phase (by date) → user target → default.
-    target = _resolve_target(db, user_target, semester_id, resolved)
+    # Resolve floor (enforced minimum) and goal (user preference).
+    floor, goal = resolve_floor_and_goal(db, user_target, semester_id, resolved)
 
     classes = engine.resolve_today_schedule(
         target_date=resolved,
@@ -233,7 +202,7 @@ def get_today_forecast(
         sid = cls.get("subject_id", "")
         present = totals.get(sid, {}).get("present", 0)
         conducted = totals.get(sid, {}).get("conducted", 0)
-        verdict = engine.can_bunk_next(present, conducted, target)
+        verdict = engine.can_bunk_next(present, conducted, floor)
         rec = recorded.get(sid)
         out_classes.append({
             "subject_id": sid,
@@ -263,7 +232,9 @@ def get_today_forecast(
         "blackout_title": blackout_title_for(ctx, resolved) if in_blackout else None,
         "effective_day": engine.day_of_week_name(effective_dow) if effective_dow is not None else None,
         "is_override": effective_dow is not None and effective_dow != resolved.weekday(),
-        "target": target,
+        "target": floor,
+        "target_floor": floor,
+        "target_goal": goal,
         "classes": out_classes,
     }
 
@@ -304,8 +275,8 @@ def get_upcoming_forecast(
     for offset in range(1, max(1, min(days, 14)) + 1):
         resolved = today + _timedelta(days=offset)
 
-        # Resolve target for this specific date (handles phase boundaries).
-        target = _resolve_target(db, user_target, semester_id, resolved)
+        # Resolve floor and goal for this specific date (handles phase boundaries).
+        floor, goal = resolve_floor_and_goal(db, user_target, semester_id, resolved)
 
         classes = engine.resolve_today_schedule(
             target_date=resolved,
@@ -332,7 +303,9 @@ def get_upcoming_forecast(
             "blackout_title": blackout_title_for(ctx, resolved) if in_blackout else None,
             "effective_day": engine.day_of_week_name(effective_dow) if effective_dow is not None else None,
             "is_override": effective_dow is not None and effective_dow != resolved.weekday(),
-            "target": target,
+            "target": floor,
+            "target_floor": floor,
+            "target_goal": goal,
             "classes": classes,
         })
 

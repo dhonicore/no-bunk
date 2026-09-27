@@ -651,7 +651,7 @@ def test_phase_aware_target_resolution():
     Target should be resolved from the active phase (by date), not from
     the user's manual setting or the is_active flag.
     """
-    from app.routes.forecast import _fetch_active_phase_by_date, _resolve_target
+    from app.services.target import _fetch_active_phase_by_date, _resolve_target
     from unittest.mock import patch, MagicMock
 
     # Mock DB with phases
@@ -666,7 +666,7 @@ def test_phase_aware_target_resolution():
         matching = [p for p in phases_data if p["start_date"] <= target_date.isoformat() <= p["end_date"]]
         return matching[0] if matching else None
 
-    with patch("app.routes.forecast._fetch_active_phase_by_date", side_effect=mock_fetch_phase):
+    with patch("app.services.target._fetch_active_phase_by_date", side_effect=mock_fetch_phase):
         # Test IAT 1 period
         target = _resolve_target(None, 85, "sem-1", date(2026, 9, 15))
         assert target == 75.0, f"Expected 75 for IAT 1, got {target}"

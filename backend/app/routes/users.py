@@ -1,10 +1,13 @@
 import logging
+from datetime import date as _date
 
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
 from app.core.auth import get_current_user_id, get_auth_claims
 from app.models.user import UserPatch
+from app.services.semester import load_semester_context
+from app.services.target import resolve_floor_and_goal
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -241,7 +244,23 @@ def get_user(
     user_id: str = Depends(get_current_user_id),
     db: Client = Depends(get_user_db),
 ):
-    return ensure_user_exists(db, user_id, get_auth_claims(request))
+    user = ensure_user_exists(db, user_id, get_auth_claims(request))
+    # Add computed target_floor and target_goal for frontend
+    semester_id = user.get("semester_id")
+    user_target = user.get("attendance_target", 85)
+    if semester_id:
+        try:
+            ctx = load_semester_context(db, semester_id)
+            floor, goal = resolve_floor_and_goal(db, user_target, semester_id, _date.today())
+            user["target_floor"] = floor
+            user["target_goal"] = goal
+        except Exception:
+            user["target_floor"] = float(user_target) if user_target > 0 else 85.0
+            user["target_goal"] = user["target_floor"]
+    else:
+        user["target_floor"] = float(user_target) if user_target > 0 else 85.0
+        user["target_goal"] = user["target_floor"]
+    return user
 
 
 @router.patch("/me")
