@@ -29,8 +29,9 @@ from app.services.semester import (
     load_semester_context,
 )
 from app.services.target import (
-    _fetch_active_phase_by_date,
+    _fetch_active_phase_by_date,  # re-exported for app.routes.dashboard
     _resolve_target,
+    resolve_targets,
     resolve_floor_and_goal,
 )
 
@@ -58,12 +59,15 @@ def get_semester_forecast(
         raise HTTPException(status_code=404, detail="Semester not found")
 
     today = _date.today()
-    # Resolve floor (enforced minimum); engine math uses floor, responses
-    # expose the user's stored preference as `target`.
-    floor, _ = resolve_floor_and_goal(db, user_target, semester_id, today)
+    # Two targets, two roles:
+    #   status_target   = floor (phase target) → eligibility (status/danger)
+    #   planning_target = raw user target      → planning (can miss / attend X / can bunk)
+    # One phase query for both (resolve_targets also returns the phase row
+    # used for the display label — previously fetched a second time).
+    floor, _, phase = resolve_targets(db, user_target, semester_id, today)
+    status_target = float(floor)
+    planning_target = float(user_target) if user_target > 0 else 85.0
 
-    # Fetch phase for display label (matches the target's phase).
-    phase = _fetch_active_phase_by_date(db, semester_id, today)
     subject_ids = [s["id"] for s in ctx.subjects]
     totals = load_attendance_totals(db, user_id, subject_ids)
     # Remaining classes through the full semester — attendance is continuous.
@@ -86,9 +90,12 @@ def get_semester_forecast(
         remaining = remaining_counts.get(sid, 0)
 
         # Current stats — identical composition to the dashboard.
-        current = engine.subject_attendance(conducted, present, 0, 0, floor)
-        fc = engine.semester_forecast(present, conducted, remaining, floor)
-        verdict = engine.can_bunk_next(present, conducted, floor)
+        # status from the phase floor, planning numbers from the user goal.
+        current = engine.subject_attendance(
+            conducted, present, 0, 0, status_target, planning_target=planning_target
+        )
+        fc = engine.semester_forecast(present, conducted, remaining, planning_target)
+        verdict = engine.can_bunk_next(present, conducted, planning_target)
 
         nxt = next_by_subject.get(sid)
         subjects_out.append({
@@ -99,6 +106,8 @@ def get_semester_forecast(
             "conducted": conducted,
             "current_percentage": current["percentage"],
             "status": current["status"],
+            "status_target": status_target,
+            "planning_target": planning_target,
             "has_data": fc["has_data"],
             "remaining_classes": fc["remaining_classes"],
             "max_future_absences": fc["max_future_absences"],
@@ -124,10 +133,16 @@ def get_semester_forecast(
         sum_conducted += conducted
         sum_remaining += remaining
 
-    overall_fc = engine.overall_forecast(sum_present, sum_conducted, sum_remaining, floor)
+    overall_fc = engine.overall_forecast(
+        sum_present, sum_conducted, sum_remaining, planning_target
+    )
+    overall_fc["status_target"] = status_target
+    overall_fc["planning_target"] = planning_target
 
     return {
-        "target": float(user_target) if user_target > 0 else 85.0,
+        "target": planning_target,
+        "status_target": status_target,
+        "planning_target": planning_target,
         "phase": {
             "name": phase.get("name", "Semester") if phase else "Semester",
             "start_date": phase.get("start_date", "") if phase else "",
@@ -174,9 +189,12 @@ def get_today_forecast(
     except ValueError:
         raise HTTPException(status_code=404, detail="Semester not found")
 
-    # Resolve floor (enforced minimum); responses expose the user's
-    # stored preference as `target`.
-    floor, _ = resolve_floor_and_goal(db, user_target, semester_id, resolved)
+    # Two targets, two roles (single phase query via resolve_targets):
+    #   status_target   = floor (phase target) → eligibility
+    #   planning_target = raw user target      → the bunk verdict
+    floor, _, _ = resolve_targets(db, user_target, semester_id, resolved)
+    status_target = float(floor)
+    planning_target = float(user_target) if user_target > 0 else 85.0
 
     classes = engine.resolve_today_schedule(
         target_date=resolved,
@@ -202,7 +220,7 @@ def get_today_forecast(
         sid = cls.get("subject_id", "")
         present = totals.get(sid, {}).get("present", 0)
         conducted = totals.get(sid, {}).get("conducted", 0)
-        verdict = engine.can_bunk_next(present, conducted, floor)
+        verdict = engine.can_bunk_next(present, conducted, planning_target)
         rec = recorded.get(sid)
         out_classes.append({
             "subject_id": sid,
@@ -232,7 +250,9 @@ def get_today_forecast(
         "blackout_title": blackout_title_for(ctx, resolved) if in_blackout else None,
         "effective_day": engine.day_of_week_name(effective_dow) if effective_dow is not None else None,
         "is_override": effective_dow is not None and effective_dow != resolved.weekday(),
-        "target": float(user_target) if user_target > 0 else 85.0,
+        "target": planning_target,
+        "status_target": status_target,
+        "planning_target": planning_target,
         "classes": out_classes,
     }
 
@@ -251,7 +271,10 @@ def get_upcoming_forecast(
     context — eliminates 7× redundant DB roundtrips that the
     individual /api/forecast/today?target_date=X pattern caused.
 
-    Target is resolved per-day from the active phase (by date).
+    Targets are resolved ONCE for the batch. The phase floor is not
+    re-queried per day: this endpoint emits no target-derived numbers
+    (no verdicts, no statuses), so a per-day phase lookup bought nothing
+    while costing one phases query per day.
     """
     user = ensure_user_exists(db, user_id, get_auth_claims(request))
     user_target = user.get("attendance_target", 85)
@@ -268,14 +291,13 @@ def get_upcoming_forecast(
         raise HTTPException(status_code=404, detail="Semester not found")
 
     today = _date.today()
+    floor, _, _ = resolve_targets(db, user_target, semester_id, today)
+    status_target = float(floor)
+    planning_target = float(user_target) if user_target > 0 else 85.0
 
     out_days = []
     for offset in range(1, max(1, min(days, 14)) + 1):
         resolved = today + _timedelta(days=offset)
-
-        # Resolve floor for this specific date (handles phase boundaries);
-        # responses expose the user's stored preference as `target`.
-        floor, _ = resolve_floor_and_goal(db, user_target, semester_id, resolved)
 
         classes = engine.resolve_today_schedule(
             target_date=resolved,
@@ -302,7 +324,9 @@ def get_upcoming_forecast(
             "blackout_title": blackout_title_for(ctx, resolved) if in_blackout else None,
             "effective_day": engine.day_of_week_name(effective_dow) if effective_dow is not None else None,
             "is_override": effective_dow is not None and effective_dow != resolved.weekday(),
-            "target": float(user_target) if user_target > 0 else 85.0,
+            "target": planning_target,
+            "status_target": status_target,
+            "planning_target": planning_target,
             "classes": classes,
         })
 

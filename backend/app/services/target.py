@@ -27,6 +27,31 @@ def _fetch_active_phase_by_date(db: Client, semester_id: str, target_date: _date
     return None
 
 
+def resolve_targets(
+    db: Client, user_target: int, semester_id: str, target_date: _date
+) -> tuple[float, float, dict | None]:
+    """
+    Resolve floor, goal AND the active phase with a SINGLE phase query.
+
+    Returns (floor, goal, phase) where:
+      - floor  = phase.target_pct if active phase exists, else user_target (or 85)
+      - goal   = max(user_target, floor) if phase active, else floor
+      - phase  = the active phase row (or None)
+
+    Routes that need both the floor and the phase label should call this
+    instead of calling resolve_floor_and_goal + _fetch_active_phase_by_date
+    separately — that combination issued the same query twice.
+    """
+    phase = _fetch_active_phase_by_date(db, semester_id, target_date)
+    if phase:
+        floor = float(phase["target_pct"])
+        goal = max(float(user_target), floor) if user_target > 0 else floor
+    else:
+        floor = float(user_target) if user_target > 0 else 85.0
+        goal = floor
+    return floor, goal, phase
+
+
 def resolve_floor_and_goal(
     db: Client, user_target: int, semester_id: str, target_date: _date
 ) -> tuple[float, float]:
@@ -37,13 +62,7 @@ def resolve_floor_and_goal(
       - floor = phase.target_pct if active phase exists, else user_target (or 85)
       - goal  = max(user_target, floor) if phase active, else floor
     """
-    phase = _fetch_active_phase_by_date(db, semester_id, target_date)
-    if phase:
-        floor = float(phase["target_pct"])
-        goal = max(float(user_target), floor) if user_target > 0 else floor
-    else:
-        floor = float(user_target) if user_target > 0 else 85.0
-        goal = floor
+    floor, goal, _ = resolve_targets(db, user_target, semester_id, target_date)
     return floor, goal
 
 

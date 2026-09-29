@@ -18,16 +18,35 @@ function isFresh(key: string): boolean {
   return Date.now() - entry.timestamp < STALE_MS;
 }
 
-async function fetchAndCache<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
+// Monotonic per-key generation. Bumping it on a forced refetch lets that
+// refetch ignore (and not be clobbered by) older in-flight responses.
+const generation = new Map<string, number>();
+
+async function fetchAndCache<T>(
+  key: string,
+  fetcher: () => Promise<T>,
+  force = false,
+): Promise<T> {
   const existing = inflight.get(key);
-  if (existing) return existing as Promise<T>;
+  // An explicit refetch(force) must never reuse an in-flight promise: it
+  // may have been started BEFORE the write the refetch exists to observe,
+  // so resolving it would re-cache pre-write data as if it were fresh.
+  // Non-forced callers (mount, freshness miss) still dedupe.
+  if (existing && !force) return existing as Promise<T>;
+
+  if (force) generation.set(key, (generation.get(key) ?? 0) + 1);
+  const gen = generation.get(key) ?? 0;
 
   const promise = fetcher().then((data) => {
-    cache.set(key, { data, timestamp: Date.now() });
-    inflight.delete(key);
+    if (inflight.get(key) === promise) inflight.delete(key);
+    // Only the newest generation may write the cache — a late response
+    // from an older request must not overwrite fresher data.
+    if ((generation.get(key) ?? 0) === gen) {
+      cache.set(key, { data, timestamp: Date.now() });
+    }
     return data;
   }).catch((err) => {
-    inflight.delete(key);
+    if (inflight.get(key) === promise) inflight.delete(key);
     throw err;
   });
 
@@ -55,7 +74,8 @@ export interface CachedQueryResult<T> {
   data: T | null;
   loading: boolean;
   error: string | null;
-  refetch: () => void;
+  /** Resolves when this refetch's request settles. */
+  refetch: () => Promise<void>;
 }
 
 export function useCachedQuery<T>(
@@ -71,20 +91,20 @@ export function useCachedQuery<T>(
   const retryCountRef = useRef(0);
 
   const runFetch = useCallback(
-    (force: boolean, isRetry = false) => {
+    (force: boolean, isRetry = false): Promise<void> => {
       if (!force && isFresh(key)) {
         const entry = cache.get(key) as CacheEntry<T> | undefined;
         if (entry) {
           setData(entry.data);
           setLoading(false);
-          return;
+          return Promise.resolve();
         }
       }
 
       if (!isRetry && !hasDataRef.current) setLoading(true);
       hasDataRef.current = true;
 
-      fetchAndCache(key, fetcher)
+      return fetchAndCache(key, fetcher, force)
         .then((result) => {
           if (!mountedRef.current) return;
           setData(result);
@@ -119,9 +139,9 @@ export function useCachedQuery<T>(
     };
   }, [runFetch]);
 
-  const refetch = useCallback(() => {
+  const refetch = useCallback((): Promise<void> => {
     retryCountRef.current = 0;
-    runFetch(true);
+    return runFetch(true);
   }, [runFetch]);
 
   return { data, loading, error, refetch };

@@ -139,6 +139,51 @@ def test_zero_conducted_subjects_not_below_target():
     print("  OK  Zero-data subjects never count as below target")
 
 
+def test_dual_target_engine_split():
+    """
+    The engine takes two targets and keeps their roles separate.
+
+      status_target   (phase floor) → eligibility: `status` only
+      planning_target (user goal)   → planning: `can_bunk` / `needs`
+
+    16/20 = 80% is the discriminating case: judged at 75% it is
+    borderline with 1 bunk to spare and nothing to recover; judged at 85%
+    it is danger with 0 bunks and 7 classes to recover. Any leak between
+    the two arguments flips one of these four assertions.
+    """
+    from app.services.attendance import subject_attendance, can_bunk_next
+
+    split = subject_attendance(20, 16, 0, 0, target_pct=75, planning_target=85)
+    assert split["percentage"] == 80.0
+    assert split["status"] == "borderline"
+    assert split["can_bunk"] == 0
+    assert split["needs"] == 7
+    assert split["status_target"] == 75.0
+    assert split["planning_target"] == 85.0
+
+    # Single-target calls must reproduce exactly what each role would
+    # have said on its own — proving neither argument is silently
+    # overriding the other.
+    floor_only = subject_attendance(20, 16, 0, 0, 75)
+    assert floor_only["status"] == "borderline"
+    assert floor_only["can_bunk"] == 1
+    assert floor_only["needs"] == 0
+    assert floor_only["status_target"] == floor_only["planning_target"] == 75.0
+
+    goal_only = subject_attendance(20, 16, 0, 0, 85)
+    assert goal_only["status"] == "danger"
+    assert goal_only["can_bunk"] == 0
+    assert goal_only["needs"] == 7
+    assert goal_only["status_target"] == goal_only["planning_target"] == 85.0
+
+    # The bunk verdict is a planning number: it is judged against the goal,
+    # never against the floor that decides eligibility.
+    assert can_bunk_next(16, 20, 85)["can_bunk_today"] is False
+    assert can_bunk_next(16, 20, 75)["can_bunk_today"] is True
+
+    print("  OK  Dual target: floor=eligibility, goal=planning")
+
+
 def test_dashboard_live():
     """Test the dashboard endpoint against live Supabase."""
     from fastapi.testclient import TestClient

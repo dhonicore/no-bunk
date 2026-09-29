@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect } from "react";
+import { useState, useCallback, useMemo, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { ChevronRight } from "lucide-react";
 import { useAuth } from "../../lib/auth";
@@ -123,6 +123,14 @@ export function Dashboard() {
   const [pendingTarget, setPendingTarget] = useState<number | null>(null);
   const [savingTarget, setSavingTarget] = useState(false);
   const [targetError, setTargetError] = useState<string | null>(null);
+  // Monotonic id per target-change attempt. Every state write that happens
+  // after an `await` is gated on it, so a late-arriving older response can
+  // never clobber a newer click (watchdog overlap / out-of-order settles).
+  const targetReqIdRef = useRef(0);
+  // Handle for the optimistic-state watchdog. Unlike the timer of a single
+  // request, this one outlives the PATCH: it also covers the confirming
+  // dashboard refetch, which is the real end of the optimistic phase.
+  const targetWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [soundOn] = useSoundEnabled();
 
   const dash = dashQuery.data;
@@ -136,13 +144,39 @@ export function Dashboard() {
 
   const userName = user?.name ?? "";
 
-  // Authoritative target: pending user choice > backend value > auth value
-  const effectiveTarget = pendingTarget ?? dash?.target ?? user?.attendance_target ?? 85;
+  // Authoritative PLANNING target — the selector's own value:
+  //   pending user choice > backend planning target > legacy `target` > auth
+  // This is the user's goal. The phase floor lives in dash.statusTarget and
+  // only drives the hero status / danger count — never the selector.
+  const effectiveTarget =
+    pendingTarget ??
+    dash?.planningTarget ??
+    dash?.target ??
+    user?.attendance_target ??
+    85;
 
-  // Stale while the target save is in flight or still pending. Driven by
-  // request state, not by comparing data, so it always clears once the
-  // PATCH settles — regardless of whether a refetch ever resolves.
+  // Stale while the target save is in flight or the dashboard has not yet
+  // come back with the chosen value. That makes the dimmed numbers and the
+  // "Updating forecast…" flag tell the truth: they stay up for exactly as
+  // long as what is on screen still reflects the previous target.
   const forecastStale = savingTarget || pendingTarget !== null;
+
+  // Optimistic target is held until the dashboard refetch CONFIRMS it.
+  // Clearing it on PATCH success (the old behaviour) made effectiveTarget
+  // fall back to the pre-save dash payload for the length of the refetch,
+  // so the selector highlight snapped back to the old value — the click
+  // looked like it had done nothing. The 8s watchdog below still releases
+  // this state if a refetch never confirms (e.g. the server stored a
+  // different value than requested).
+  useEffect(() => {
+    if (pendingTarget !== null && dash?.planningTarget === pendingTarget) {
+      setPendingTarget(null);
+      if (targetWatchdogRef.current) {
+        clearTimeout(targetWatchdogRef.current);
+        targetWatchdogRef.current = null;
+      }
+    }
+  }, [pendingTarget, dash?.planningTarget]);
 
   // Hero status, composed from backend-provided per-subject statuses only.
   // dangerCount is the backend's own count; borderline subjects are counted
@@ -185,43 +219,68 @@ export function Dashboard() {
       if (!dash || target === effectiveTarget || savingTarget) return;
       const previousTarget = user?.attendance_target ?? effectiveTarget;
       if (soundOn) primeAudio();
+      // Every state write below that happens after an `await` is gated on
+      // this id: a late-arriving older response must never clobber the
+      // state belonging to a newer click.
+      const reqId = ++targetReqIdRef.current;
       setPendingTarget(target);
       setSavingTarget(true);
       setTargetError(null);
-      // Watchdog: if the PATCH never settles, drop the optimistic state so
-      // the selector and stale indicator cannot get stuck.
+      // Watchdog: if neither the PATCH nor the refetch that confirms it
+      // settles, drop the optimistic state so the selector and stale
+      // indicator cannot get stuck. It deliberately outlives the PATCH (it
+      // is NOT cleared in `finally`) because that refetch is the other half
+      // of the optimistic phase. Gated on reqId so an older attempt's timer
+      // cannot release a newer attempt's state.
+      if (targetWatchdogRef.current) clearTimeout(targetWatchdogRef.current);
       const watchdog = setTimeout(() => {
+        if (targetReqIdRef.current !== reqId) return;
         setPendingTarget(null);
         setSavingTarget(false);
       }, 8000);
+      targetWatchdogRef.current = watchdog;
 
       try {
         await patchUser({ attendance_target: target });
-        setAttendanceTarget(target);
-        if (soundOn) {
-          playConfirm();
-          vibrateTick();
+        if (targetReqIdRef.current === reqId) {
+          setAttendanceTarget(target);
+          if (soundOn) {
+            playConfirm();
+            vibrateTick();
+          }
+          // Invalidate all caches that depend on attendance_target
+          invalidateCache("dashboard");
+          invalidateCache("today-forecast");
+          invalidateCache("semester-forecast");
+          invalidateCache("upcoming-forecast");
+          invalidateCache("user-profile");
+          // NOTE: pendingTarget is deliberately NOT cleared here — the
+          // effect above releases it once the dashboard refetch returns the
+          // new target, so the optimistic highlight never snaps back to the
+          // pre-save payload. Dashboard refetch goes first (it owns every
+          // number on screen); the other three wait for it so they cannot
+          // compete with the one the user is watching.
+          void dashQuery.refetch().finally(() => {
+            if (targetReqIdRef.current !== reqId) return;
+            void todayQuery.refetch();
+            void semesterQuery.refetch();
+            void upcomingQuery.refetch();
+          });
         }
-        // Invalidate all caches that depend on attendance_target
-        invalidateCache("dashboard");
-        invalidateCache("today-forecast");
-        invalidateCache("semester-forecast");
-        invalidateCache("upcoming-forecast");
-        invalidateCache("user-profile");
-        // Stale indicator clears on PATCH success; refetches are not
-        // awaited, so a hung refetch can never hold the UI hostage.
-        setPendingTarget(null);
-        dashQuery.refetch();
-        todayQuery.refetch();
-        semesterQuery.refetch();
-        upcomingQuery.refetch();
       } catch {
-        setAttendanceTarget(previousTarget);
-        setTargetError("Failed to save target. Please try again.");
+        // Failure clears the optimistic highlight immediately — and with it
+        // the watchdog, since there is no refetch left to confirm anything.
+        if (targetReqIdRef.current === reqId) {
+          clearTimeout(watchdog);
+          targetWatchdogRef.current = null;
+          setAttendanceTarget(previousTarget);
+          setTargetError("Failed to save target. Please try again.");
+          setPendingTarget(null);
+        }
       } finally {
-        clearTimeout(watchdog);
-        setPendingTarget(null);
-        setSavingTarget(false);
+        if (targetReqIdRef.current === reqId) {
+          setSavingTarget(false);
+        }
       }
     },
     [dash, user?.attendance_target, effectiveTarget, savingTarget, soundOn, setAttendanceTarget, dashQuery, todayQuery, semesterQuery, upcomingQuery],
@@ -431,6 +490,13 @@ export function Dashboard() {
                 </span>
               )}
             </div>
+            {/* Two labels when a phase floor differs from the user goal:
+                the phase drives eligibility, the goal drives planning. */}
+            <p className="text-[11px] font-medium text-ink-faint mb-2 tabular-nums">
+              {dash.statusTarget !== dash.planningTarget
+                ? `${dash.phaseName || "Phase"} requires ${dash.statusTarget}% · Your goal: ${effectiveTarget}%`
+                : `Target: ${effectiveTarget}%`}
+            </p>
             <div className="flex gap-2">
               {TARGETS.map((t) => (
                 <button
@@ -541,7 +607,7 @@ export function Dashboard() {
       <SubjectsOverview
         subjects={semesterSubjects}
         updating={forecastStale}
-        forecastKey={dash.target}
+        forecastKey={dash.planningTarget}
       />
 
       {/* Upcoming */}

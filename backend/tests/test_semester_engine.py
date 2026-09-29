@@ -480,6 +480,7 @@ class _MemTable:
     def __init__(self, rows):
         self._rows = rows
         self._filters: dict = {}
+        self._ranges: list = []
 
     def select(self, *args):
         return self
@@ -488,14 +489,39 @@ class _MemTable:
         self._filters[key] = value
         return self
 
+    # Date-range filters used by the phase lookup (lte start_date / gte
+    # end_date). ISO strings compare correctly as plain strings.
+    def lte(self, key, value):
+        self._ranges.append((key, "<=", value))
+        return self
+
+    def gte(self, key, value):
+        self._ranges.append((key, ">=", value))
+        return self
+
     def order(self, *args, **kwargs):
         return self
 
     def execute(self):
         from types import SimpleNamespace
 
-        matched = [dict(r) for r in self._rows
-                   if all(r.get(k) == v for k, v in self._filters.items())]
+        matched = []
+        for r in self._rows:
+            if not all(r.get(k) == v for k, v in self._filters.items()):
+                continue
+            in_range = True
+            for key, op, bound in self._ranges:
+                row_value = r.get(key)
+                if row_value is None:
+                    in_range = False
+                elif op == "<=" and not row_value <= bound:
+                    in_range = False
+                elif op == ">=" and not row_value >= bound:
+                    in_range = False
+                if not in_range:
+                    break
+            if in_range:
+                matched.append(dict(r))
         return SimpleNamespace(data=matched)
 
 
@@ -507,7 +533,7 @@ class _MemDB:
         return _MemTable(self.store.get(name, []))
 
 
-def _api_client(user_id: str = "user-1"):
+def _api_client(user_id: str = "user-1", phases=None, baselines=None):
     from fastapi.testclient import TestClient
 
     from app.core.auth import get_current_user_id
@@ -534,8 +560,10 @@ def _api_client(user_id: str = "user-1"):
         "events": [{"title": e["title"], "date": e["date"].isoformat(),
                     "category": e["category"], "notes": e["notes"],
                     "semester_id": "sem-1"} for e in EVENTS],
-        "phases": [],
-        "attendance_baselines": [],
+        # Default: no active phase (status_target collapses onto the user
+        # target). Tests that exercise the dual-target split pass their own.
+        "phases": [dict(p) for p in (phases or [])],
+        "attendance_baselines": [dict(b) for b in (baselines or [])],
         "attendance_records": [],
     }
     fake = _MemDB(store)
@@ -547,8 +575,8 @@ def _api_client(user_id: str = "user-1"):
         app.dependency_overrides.clear()
 
 
-def _client():
-    gen = _api_client()
+def _client(**kwargs):
+    gen = _api_client(**kwargs)
     client = next(gen)
     return client, gen
 
@@ -629,6 +657,65 @@ def test_api_forecast_semester_shape():
         assert body["overall"]["total_present"] == tot_p
         assert body["overall"]["total_conducted"] == tot_c
         print("  OK  API semester forecast: full contract + budget consistency")
+    finally:
+        try:
+            next(gen)
+        except StopIteration:
+            pass
+
+
+def test_api_dual_target_split():
+    """Phase floor drives eligibility; the raw user target drives planning.
+
+    One subject (Math) sits at 16/20 = 80% with a 75% phase floor and an
+    85% user goal. The split is only observable when the two disagree, so
+    every assertion below is chosen where a single-target answer would
+    differ from the split answer.
+    """
+    client, gen = _client(
+        # Deliberately wider than the semester so the active phase is
+        # whatever "today" happens to be — this test must not depend
+        # on the wall clock.
+        phases=[{"name": "IAT 1", "start_date": "2020-01-01",
+                 "end_date": "2099-12-31", "target_pct": 75,
+                 "semester_id": "sem-1"}],
+        baselines=[{"user_id": "user-1", "subject_id": "math",
+                    "conducted": 20, "present": 16,
+                    "as_of_date": "2026-09-08"}],
+    )
+    try:
+        resp = client.get("/api/dashboard")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+
+        # `target` is unchanged (the user's stored preference) so existing
+        # clients keep reading the number they expect.
+        assert body["target"] == 85
+        assert body["planning_target"] == 85
+        assert body["status_target"] == 75
+        assert body["phase"]["name"] == "IAT 1"
+        assert body["phase"]["target_pct"] == 75
+
+        math = next(s for s in body["subjects"] if s["subject_id"] == "math")
+        assert math["percentage"] == 80.0
+        # Eligibility follows the floor: 80 >= 75 is NOT below target.
+        # Judged against 85 it would have been "danger".
+        assert math["status"] == "borderline"
+        # Planning follows the goal: no slack and 7 classes to recover at 85%.
+        # Judged against 75 it would have been can_bunk=1, needs=0.
+        assert math["can_bunk"] == 0
+        assert math["needs"] == 7
+        assert math["status_target"] == 75.0
+        assert math["planning_target"] == 85.0
+
+        # The semester forecast agrees on the same split.
+        resp2 = client.get("/api/forecast/semester")
+        assert resp2.status_code == 200, resp2.text
+        body2 = resp2.json()
+        assert body2["target"] == 85
+        assert body2["planning_target"] == 85
+        assert body2["status_target"] == 75
+        print("  OK  API dual target: floor=75 status, goal=85 planning")
     finally:
         try:
             next(gen)

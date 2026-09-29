@@ -40,6 +40,9 @@ def get_dashboard(
             "total_bunks_left": 0,
             "danger_count": 0,
             "total_subjects": 0,
+            "target": 85.0,
+            "status_target": 85.0,
+            "planning_target": 85.0,
             "subjects": [],
         }
 
@@ -102,6 +105,9 @@ def get_dashboard(
             "total_bunks_left": 0,
             "danger_count": 0,
             "total_subjects": 0,
+            "target": 85.0,
+            "status_target": 85.0,
+            "planning_target": 85.0,
             "subjects": [],
         }
 
@@ -114,10 +120,16 @@ def get_dashboard(
         baselines_result = baselines_future.result()
         records_result = records_future.result()
 
-    # Resolve floor (enforced minimum); engine math uses floor, responses
-    # expose the user's stored preference as `target`.
+    # Two targets, two roles:
+    #   status_target   = floor (phase target) → eligibility (status/danger)
+    #   planning_target = raw user target      → planning (can_bunk/needs)
+    # `goal` (max(user_target, floor)) is captured but deliberately NOT
+    # used: approved design is planning_target = raw user target, no clamp.
+    # `target` in the response stays = the user's stored preference.
     today = _date.today()
-    floor, _ = resolve_floor_and_goal(db, user_target, semester_id, today)
+    floor, goal = resolve_floor_and_goal(db, user_target, semester_id, today)
+    status_target = float(floor)
+    planning_target = float(user_target) if user_target > 0 else 85.0
 
     # ── Build maps from user-specific data ──────────────────
     baseline_map: dict = {b["subject_id"]: b for b in baselines_result}
@@ -141,7 +153,8 @@ def get_dashboard(
             baseline_present=bl["present"],
             future_conducted=fr["conducted"],
             future_present=fr["present"],
-            target_pct=floor,
+            target_pct=status_target,
+            planning_target=planning_target,
         )
 
         subject_stats.append({
@@ -156,7 +169,9 @@ def get_dashboard(
 
     return {
         **overall,
-        "target": float(user_target) if user_target > 0 else 85.0,
+        "target": planning_target,
+        "status_target": status_target,
+        "planning_target": planning_target,
         "phase": {
             "name": phase.get("name", "Semester") if phase else "Semester",
             "start_date": phase.get("start_date", "") if phase else "",

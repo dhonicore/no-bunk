@@ -690,6 +690,63 @@ def test_phase_aware_target_resolution():
     print("  OK  Phase-aware target resolution works correctly")
 
 
+def test_resolve_targets_split_floor_and_goal():
+    """
+    resolve_targets returns (floor, goal, phase) from ONE phase query.
+
+    floor = phase target (eligibility), goal = max(user, floor). The
+    routes read `floor` as status_target and the RAW user target as
+    planning_target — `goal` is deliberately NOT the planning value, so
+    a user aiming below the floor is not silently promoted to it.
+    """
+    from app.services.target import resolve_targets, resolve_floor_and_goal
+    from unittest.mock import patch
+
+    phases_data = [
+        {"name": "IAT 1", "start_date": "2026-09-08", "end_date": "2026-09-30", "target_pct": 75},
+        {"name": "IAT 2", "start_date": "2026-10-01", "end_date": "2026-10-31", "target_pct": 80},
+    ]
+
+    def mock_fetch_phase(db, sem_id, target_date):
+        matching = [p for p in phases_data
+                    if p["start_date"] <= target_date.isoformat() <= p["end_date"]]
+        return matching[0] if matching else None
+
+    with patch("app.services.target._fetch_active_phase_by_date", side_effect=mock_fetch_phase):
+        # User goal above the floor: floor keeps eligibility, goal is raised.
+        floor, goal, phase = resolve_targets(None, 85, "sem-1", date(2026, 9, 15))
+        assert floor == 75.0
+        assert goal == 85.0
+        assert phase is not None and phase["name"] == "IAT 1"
+
+        # User goal below the floor: the floor still wins for eligibility,
+        # and the routes keep the user's own 70% as planning_target.
+        floor, goal, phase = resolve_targets(None, 70, "sem-1", date(2026, 9, 15))
+        assert floor == 75.0
+        assert goal == 75.0
+
+        # Different phase → different floor, same rules.
+        floor, goal, phase = resolve_targets(None, 85, "sem-1", date(2026, 10, 15))
+        assert floor == 80.0
+        assert goal == 85.0
+        assert phase["name"] == "IAT 2"
+
+        # No active phase → both collapse onto the user target, so
+        # status_target and planning_target are the same number.
+        floor, goal, phase = resolve_targets(None, 70, "sem-1", date(2026, 9, 1))
+        assert (floor, goal) == (70.0, 70.0)
+        assert phase is None
+
+        # No phase, no user target → the 85 default.
+        floor, goal, phase = resolve_targets(None, 0, "sem-1", date(2026, 9, 1))
+        assert (floor, goal) == (85.0, 85.0)
+
+        # The tuple form is exactly what resolve_floor_and_goal returns.
+        assert resolve_floor_and_goal(None, 85, "sem-1", date(2026, 9, 15)) == (75.0, 85.0)
+
+    print("  OK  resolve_targets: single query yields floor + goal + phase")
+
+
 def test_attendance_continues_across_phase_boundary():
     """
     Attendance history must continue across phase boundaries.
@@ -1158,6 +1215,7 @@ def main():
 
     print("\n── Phase-Aware Target Tests ──")
     test_phase_aware_target_resolution()
+    test_resolve_targets_split_floor_and_goal()
     test_attendance_continues_across_phase_boundary()
     test_phase_transition_forecast()
 
@@ -1189,7 +1247,7 @@ def main():
     test_holiday_string_normalization()
 
     print("\n" + "=" * 60)
-    print("ALL 28 TESTS PASS")
+    print("ALL 30 TESTS PASS")
     print("=" * 60)
 
 

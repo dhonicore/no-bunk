@@ -112,24 +112,39 @@ def subject_attendance(
     future_conducted: int,
     future_present: int,
     target_pct: float,
+    planning_target: float | None = None,
 ) -> dict:
     """
     Calculate full attendance stats for one subject.
 
     Combines a mid-semester baseline with future logs.
 
+    Two targets, two roles:
+      - target_pct       (STATUS target / phase floor): drives eligibility
+                         only — `status` (safe/borderline/danger).
+      - planning_target  (PLANNING target / user goal): drives the
+                         planning numbers — `can_bunk` and `needs`.
+
+    When planning_target is None it falls back to target_pct, so a
+    single-target call behaves exactly as before.
+
     Args:
         baseline_conducted: Total classes before the student joined (from baseline).
         baseline_present:   Classes attended before the student joined (from baseline).
         future_conducted:   Classes held after join (excludes cancelled).
         future_present:     Classes attended after join.
-        target_pct:         Target attendance percentage (e.g. 85).
+        target_pct:         Status (eligibility) target percentage (e.g. 75).
+        planning_target:    Planning (user goal) percentage (e.g. 85).
+                            None → same as target_pct.
 
     Returns:
-        Dict with total_conducted, total_present, percentage, status, can_bunk, needs.
+        Dict with total_conducted, total_present, percentage, status, can_bunk,
+        needs, status_target, planning_target.
     """
     total_conducted = baseline_conducted + future_conducted
     total_present = baseline_present + future_present
+
+    plan = target_pct if planning_target is None else planning_target
 
     pct = percentage(total_present, total_conducted)
     # No classes held yet → there is no attendance to judge. Keep 0.0%
@@ -138,8 +153,8 @@ def subject_attendance(
     # can_bunk/needs are already 0 here ("nothing to do"), consistent
     # with the non-alarming status.
     st = "safe" if total_conducted == 0 else status(pct, target_pct)
-    can_bunk = safe_bunks(total_present, total_conducted, target_pct)
-    needs = recovery_needed(total_present, total_conducted, target_pct)
+    can_bunk = safe_bunks(total_present, total_conducted, plan)
+    needs = recovery_needed(total_present, total_conducted, plan)
 
     return {
         "baseline_conducted": baseline_conducted,
@@ -152,6 +167,8 @@ def subject_attendance(
         "status": st,
         "can_bunk": can_bunk,
         "needs": needs,
+        "status_target": float(target_pct),
+        "planning_target": float(plan),
     }
 
 

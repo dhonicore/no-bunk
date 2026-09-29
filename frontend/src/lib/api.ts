@@ -67,7 +67,7 @@ function mapSubjectSubject(raw: Record<string, unknown>): SubjectAttendance {
     attended: Number(raw.total_present ?? 0),
     total: Number(raw.total_conducted ?? 0),
     percentage: Number(raw.percentage ?? 0),
-    target: 0, // target is per-dashboard, not per-subject
+    target: Number(raw.planning_target ?? 0), // user goal; status lives on the dashboard
     safeBunks: Number(raw.can_bunk ?? 0),
     status: mapStatus(String(raw.status ?? "danger")),
   };
@@ -82,7 +82,14 @@ export interface DashboardData {
   totalBunksLeft: number;
   dangerCount: number;
   totalSubjects: number;
+  /** User goal — also the selector's value (kept as `target` for compat). */
   target: number;
+  /** Phase floor — drives hero status / danger_count (eligibility). */
+  statusTarget: number;
+  /** User goal — drives "can miss" / "attend X" (planning). */
+  planningTarget: number;
+  /** Active phase name for the label, e.g. "IAT 1". */
+  phaseName: string;
   subjects: SubjectAttendance[];
   userName: string;
   section: string;
@@ -126,6 +133,9 @@ export async function fetchDashboard(): Promise<DashboardData> {
     dangerCount: Number(raw.danger_count ?? 0),
     totalSubjects: Number(raw.total_subjects ?? 0),
     target: Number(raw.target ?? 85),
+    statusTarget: Number(raw.status_target ?? raw.phase?.target_pct ?? 85),
+    planningTarget: Number(raw.planning_target ?? raw.target ?? 85),
+    phaseName: String(raw.phase?.name ?? ""),
     subjects,
     userName: "",
     section: "",

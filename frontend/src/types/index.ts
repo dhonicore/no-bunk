@@ -51,6 +51,10 @@ export interface DashboardResponse {
   danger_count: number;
   total_subjects: number;
   target: number;
+  /** Phase floor — drives eligibility (status / danger_count). */
+  status_target?: number;
+  /** Raw user attendance_target — drives planning numbers. */
+  planning_target?: number;
   phase: {
     name: string;
     start_date: string;
@@ -67,6 +71,8 @@ export interface DashboardResponse {
     status: string;
     can_bunk: number;
     needs: number;
+    status_target?: number;
+    planning_target?: number;
   }>;
 }
 
@@ -96,6 +102,10 @@ export interface SubjectForecast {
   conducted: number;
   current_percentage: number;
   status: string;
+  /** Phase floor this `status` was computed against. */
+  status_target?: number;
+  /** User goal these planning numbers were computed against. */
+  planning_target?: number;
   has_data: boolean;
   remaining_classes: number;
   max_future_absences: number;
@@ -116,6 +126,8 @@ export interface SubjectForecast {
 
 export interface SemesterForecastResponse {
   target: number;
+  status_target?: number;
+  planning_target?: number;
   phase: {
     name: string;
     start_date: string;
@@ -136,6 +148,8 @@ export interface SemesterForecastResponse {
     best_final_percentage: number;
     worst_final_percentage: number;
     final_percentage_if_using_budget: number;
+    status_target?: number;
+    planning_target?: number;
   };
 }
 
@@ -164,6 +178,10 @@ export interface TodayForecastResponse {
   effective_day: string | null;
   is_override: boolean;
   target: number;
+  /** Phase floor for this date (eligibility). */
+  status_target?: number;
+  /** User goal these verdicts were computed against (planning). */
+  planning_target?: number;
   classes: TodayForecastClass[];
 }
 

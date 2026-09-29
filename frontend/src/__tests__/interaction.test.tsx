@@ -99,6 +99,8 @@ const DASH_FIXTURE = {
   dangerCount: 0,
   totalSubjects: 1,
   target: 85,
+  statusTarget: 85,
+  planningTarget: 85,
   subjects: [
     {
       id: 'ddco',
@@ -342,6 +344,7 @@ describe('interaction feedback', () => {
     vi.mocked(fetchDashboard).mockResolvedValue({
       ...DASH_FIXTURE,
       target: 75,
+      planningTarget: 75,
       overallPercentage: 77,
     } as never);
     resolvePatch();
@@ -363,7 +366,7 @@ describe('interaction feedback', () => {
       dashCalls += 1;
       if (dashCalls === 1) return DASH_FIXTURE as never;
       if (dashCalls === 2) return new Promise((resolve) => { resolveGet1 = resolve as (v: unknown) => void; }) as never;
-      return { ...DASH_FIXTURE, target: 80, overallPercentage: 82 } as never;
+      return { ...DASH_FIXTURE, target: 80, planningTarget: 80, overallPercentage: 82 } as never;
     });
     renderWithAuth(<Dashboard />);
 
@@ -386,7 +389,7 @@ describe('interaction feedback', () => {
     );
 
     // Older response wins the race: 75-data arrives after selecting 80.
-    resolveGet1({ ...DASH_FIXTURE, target: 80, overallPercentage: 82 });
+    resolveGet1({ ...DASH_FIXTURE, target: 80, planningTarget: 80, overallPercentage: 82 });
 
     // Must converge on the latest selection, not stick on "updating".
     await waitFor(() =>

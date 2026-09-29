@@ -90,6 +90,8 @@ const DASH_FIXTURE = {
   dangerCount: 0,
   totalSubjects: 1,
   target: 85,
+  statusTarget: 85,
+  planningTarget: 85,
   subjects: [
     {
       id: 'ddco',
