@@ -58,8 +58,9 @@ def get_semester_forecast(
         raise HTTPException(status_code=404, detail="Semester not found")
 
     today = _date.today()
-    # Resolve floor (enforced minimum) and goal (user preference).
-    floor, goal = resolve_floor_and_goal(db, user_target, semester_id, today)
+    # Resolve floor (enforced minimum); engine math uses floor, responses
+    # expose the user's stored preference as `target`.
+    floor, _ = resolve_floor_and_goal(db, user_target, semester_id, today)
 
     # Fetch phase for display label (matches the target's phase).
     phase = _fetch_active_phase_by_date(db, semester_id, today)
@@ -126,9 +127,7 @@ def get_semester_forecast(
     overall_fc = engine.overall_forecast(sum_present, sum_conducted, sum_remaining, floor)
 
     return {
-        "target": floor,
-        "target_floor": floor,
-        "target_goal": goal,
+        "target": float(user_target) if user_target > 0 else 85.0,
         "phase": {
             "name": phase.get("name", "Semester") if phase else "Semester",
             "start_date": phase.get("start_date", "") if phase else "",
@@ -175,8 +174,9 @@ def get_today_forecast(
     except ValueError:
         raise HTTPException(status_code=404, detail="Semester not found")
 
-    # Resolve floor (enforced minimum) and goal (user preference).
-    floor, goal = resolve_floor_and_goal(db, user_target, semester_id, resolved)
+    # Resolve floor (enforced minimum); responses expose the user's
+    # stored preference as `target`.
+    floor, _ = resolve_floor_and_goal(db, user_target, semester_id, resolved)
 
     classes = engine.resolve_today_schedule(
         target_date=resolved,
@@ -232,9 +232,7 @@ def get_today_forecast(
         "blackout_title": blackout_title_for(ctx, resolved) if in_blackout else None,
         "effective_day": engine.day_of_week_name(effective_dow) if effective_dow is not None else None,
         "is_override": effective_dow is not None and effective_dow != resolved.weekday(),
-        "target": floor,
-        "target_floor": floor,
-        "target_goal": goal,
+        "target": float(user_target) if user_target > 0 else 85.0,
         "classes": out_classes,
     }
 
@@ -275,8 +273,9 @@ def get_upcoming_forecast(
     for offset in range(1, max(1, min(days, 14)) + 1):
         resolved = today + _timedelta(days=offset)
 
-        # Resolve floor and goal for this specific date (handles phase boundaries).
-        floor, goal = resolve_floor_and_goal(db, user_target, semester_id, resolved)
+        # Resolve floor for this specific date (handles phase boundaries);
+        # responses expose the user's stored preference as `target`.
+        floor, _ = resolve_floor_and_goal(db, user_target, semester_id, resolved)
 
         classes = engine.resolve_today_schedule(
             target_date=resolved,
@@ -303,9 +302,7 @@ def get_upcoming_forecast(
             "blackout_title": blackout_title_for(ctx, resolved) if in_blackout else None,
             "effective_day": engine.day_of_week_name(effective_dow) if effective_dow is not None else None,
             "is_override": effective_dow is not None and effective_dow != resolved.weekday(),
-            "target": floor,
-            "target_floor": floor,
-            "target_goal": goal,
+            "target": float(user_target) if user_target > 0 else 85.0,
             "classes": classes,
         })
 

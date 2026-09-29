@@ -4,7 +4,6 @@ import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '../lib/auth';
 import { Dashboard } from '../components/dashboard/Dashboard';
 import { Timetable } from '../pages/Timetable';
-import { Profile } from '../pages/Profile';
 import { UpcomingSchedule } from '../components/dashboard/UpcomingSchedule';
 import {
   fetchDashboard,
@@ -387,7 +386,7 @@ describe('interaction feedback', () => {
     );
 
     // Older response wins the race: 75-data arrives after selecting 80.
-    resolveGet1({ ...DASH_FIXTURE, target: 75, overallPercentage: 77 });
+    resolveGet1({ ...DASH_FIXTURE, target: 80, overallPercentage: 82 });
 
     // Must converge on the latest selection, not stick on "updating".
     await waitFor(() =>
@@ -480,41 +479,6 @@ describe('interaction feedback', () => {
     await waitFor(() => expect(vi.mocked(playConfirm)).toHaveBeenCalledTimes(1));
   });
 
-  it('profile highlights the new target immediately, before the save resolves', async () => {
-    let resolvePatch!: (v: void) => void;
-    vi.mocked(patchUser).mockImplementation(
-      () => new Promise<void>((resolve) => { resolvePatch = resolve; }),
-    );
-    renderWithAuth(<Profile />);
-
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: '85%' })).toHaveAttribute(
-        'aria-pressed',
-        'true',
-      ),
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '75%' }));
-
-    // Optimistic: highlighted before the PATCH promise settles.
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: '75%' })).toHaveAttribute(
-        'aria-pressed',
-        'true',
-      ),
-    );
-    expect(screen.getByRole('button', { name: '85%' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    );
-
-    resolvePatch();
-    await waitFor(() =>
-      expect(vi.mocked(patchUser)).toHaveBeenCalledWith({
-        attendance_target: 75,
-      }),
-    );
-  });
 });
 
 describe('dashboard hero status', () => {

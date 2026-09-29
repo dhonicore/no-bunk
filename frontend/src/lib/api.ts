@@ -83,8 +83,6 @@ export interface DashboardData {
   dangerCount: number;
   totalSubjects: number;
   target: number;
-  target_floor: number;
-  target_goal: number;
   subjects: SubjectAttendance[];
   userName: string;
   section: string;
@@ -128,8 +126,6 @@ export async function fetchDashboard(): Promise<DashboardData> {
     dangerCount: Number(raw.danger_count ?? 0),
     totalSubjects: Number(raw.total_subjects ?? 0),
     target: Number(raw.target ?? 85),
-    target_floor: Number(raw.target_floor ?? raw.target ?? 85),
-    target_goal: Number(raw.target_goal ?? raw.target ?? 85),
     subjects,
     userName: "",
     section: "",
@@ -279,8 +275,6 @@ export interface UserProfileData {
   section: string;
   batch: string;
   attendance_target: number;
-  target_floor: number;
-  target_goal: number;
 }
 
 export async function fetchUserProfile(): Promise<UserProfileData> {
@@ -291,7 +285,5 @@ export async function fetchUserProfile(): Promise<UserProfileData> {
     section: String(raw.section ?? ""),
     batch: String(raw.batch ?? ""),
     attendance_target: Number(raw.attendance_target ?? 85),
-    target_floor: Number(raw.target_floor ?? raw.attendance_target ?? 85),
-    target_goal: Number(raw.target_goal ?? raw.attendance_target ?? 85),
   };
 }

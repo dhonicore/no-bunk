@@ -114,9 +114,10 @@ def get_dashboard(
         baselines_result = baselines_future.result()
         records_result = records_future.result()
 
-    # Resolve floor (enforced minimum) and goal (user preference).
+    # Resolve floor (enforced minimum); engine math uses floor, responses
+    # expose the user's stored preference as `target`.
     today = _date.today()
-    floor, goal = resolve_floor_and_goal(db, user_target, semester_id, today)
+    floor, _ = resolve_floor_and_goal(db, user_target, semester_id, today)
 
     # ── Build maps from user-specific data ──────────────────
     baseline_map: dict = {b["subject_id"]: b for b in baselines_result}
@@ -155,9 +156,7 @@ def get_dashboard(
 
     return {
         **overall,
-        "target": floor,
-        "target_floor": floor,
-        "target_goal": goal,
+        "target": float(user_target) if user_target > 0 else 85.0,
         "phase": {
             "name": phase.get("name", "Semester") if phase else "Semester",
             "start_date": phase.get("start_date", "") if phase else "",

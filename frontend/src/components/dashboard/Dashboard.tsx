@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect, useRef } from "react";
+import { useState, useCallback, useMemo, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { ChevronRight } from "lucide-react";
 import { useAuth } from "../../lib/auth";
@@ -136,44 +136,13 @@ export function Dashboard() {
 
   const userName = user?.name ?? "";
 
-  // Clears the optimistic target once matching data lands. If the data
-  // that arrives belongs to an older selection (overlapping refetches
-  // after rapid taps share one in-flight request), fetch once more per
-  // new target value instead of sticking in "updating" forever. Bounded:
-  // each distinct dash.target allows one heal, and backend state is fixed
-  // after the last PATCH, so this always terminates.
-  // NOTE: this heals the *target* flow only. Record optimism (localRecords
-// below) is intentionally never cleared by arrivals: the local value
-  // always equals the latest tap, and server data only ever lags it, so
-  // clearing would flash stale states. Revert happens only on failure.
-  const healFor = useRef<number | null>(null);
-  const lastSeenTarget = useRef<number | null>(null);
-  useEffect(() => {
-    if (pendingTarget === null || !dash) return;
-    if (dash.target === pendingTarget) {
-      setPendingTarget(null);
-      healFor.current = null;
-      lastSeenTarget.current = null;
-      return;
-    }
-    if (
-      !savingTarget &&
-      (healFor.current !== pendingTarget || lastSeenTarget.current !== dash.target)
-    ) {
-      healFor.current = pendingTarget;
-      lastSeenTarget.current = dash.target;
-      dashQuery.refetch();
-    }
-  }, [pendingTarget, dash?.target, savingTarget, dashQuery.refetch]);
+  // Authoritative target: pending user choice > backend value > auth value
+  const effectiveTarget = pendingTarget ?? dash?.target ?? user?.attendance_target ?? 85;
 
-  // Authoritative target: pending user choice > backend goal > backend floor > auth value
-  const effectiveTarget = pendingTarget ?? dash?.target_goal ?? dash?.target_floor ?? user?.attendance_target ?? 85;
-
-  // The visible numbers belong to dash.target until the refetch for the
-  // newly selected target lands. While they differ, the forecast is stale:
-  // dim it and say what's happening instead of presenting old numbers
-  // as though they belong to the new target.
-  const forecastStale = !!dash && dash.target !== effectiveTarget;
+  // Stale while the target save is in flight or still pending. Driven by
+  // request state, not by comparing data, so it always clears once the
+  // PATCH settles — regardless of whether a refetch ever resolves.
+  const forecastStale = savingTarget || pendingTarget !== null;
 
   // Hero status, composed from backend-provided per-subject statuses only.
   // dangerCount is the backend's own count; borderline subjects are counted
@@ -219,6 +188,12 @@ export function Dashboard() {
       setPendingTarget(target);
       setSavingTarget(true);
       setTargetError(null);
+      // Watchdog: if the PATCH never settles, drop the optimistic state so
+      // the selector and stale indicator cannot get stuck.
+      const watchdog = setTimeout(() => {
+        setPendingTarget(null);
+        setSavingTarget(false);
+      }, 8000);
 
       try {
         await patchUser({ attendance_target: target });
@@ -233,18 +208,19 @@ export function Dashboard() {
         invalidateCache("semester-forecast");
         invalidateCache("upcoming-forecast");
         invalidateCache("user-profile");
-        await Promise.all([
-          dashQuery.refetch(),
-          todayQuery.refetch(),
-          semesterQuery.refetch(),
-          upcomingQuery.refetch(),
-        ]);
+        // Stale indicator clears on PATCH success; refetches are not
+        // awaited, so a hung refetch can never hold the UI hostage.
         setPendingTarget(null);
+        dashQuery.refetch();
+        todayQuery.refetch();
+        semesterQuery.refetch();
+        upcomingQuery.refetch();
       } catch {
-        setPendingTarget(null);
         setAttendanceTarget(previousTarget);
         setTargetError("Failed to save target. Please try again.");
       } finally {
+        clearTimeout(watchdog);
+        setPendingTarget(null);
         setSavingTarget(false);
       }
     },
@@ -455,36 +431,26 @@ export function Dashboard() {
                 </span>
               )}
             </div>
-            {dash.target_floor !== dash.target_goal && (
-              <p className="text-[11px] font-medium text-warn mb-2">
-                Minimum: {dash.target_floor}% (phase floor)
-              </p>
-            )}
             <div className="flex gap-2">
-              {TARGETS.map((t) => {
-                const belowFloor = dash.target_floor !== dash.target_goal && t < dash.target_floor;
-                return (
-                  <button
-                    key={t}
-                    onClick={() => handleTargetChange(t)}
-                    disabled={savingTarget || belowFloor}
-                    aria-pressed={effectiveTarget === t}
-                    aria-disabled={belowFloor}
-                    title={belowFloor ? `Below phase minimum (${dash.target_floor}%)` : undefined}
-                    className={cn(
-                      "nb-pressable nb-focusable flex-1 py-2 text-[13px] font-semibold rounded-lg",
-                      effectiveTarget === t
-                        ? "bg-ink text-bg"
-                        : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
-                      (savingTarget && effectiveTarget !== t) || belowFloor
-                        ? "opacity-50 pointer-events-none"
-                        : "",
-                    )}
-                  >
-                    {t}%
-                  </button>
-                );
-              })}
+              {TARGETS.map((t) => (
+                <button
+                  key={t}
+                  onClick={() => handleTargetChange(t)}
+                  disabled={savingTarget}
+                  aria-pressed={effectiveTarget === t}
+                  className={cn(
+                    "nb-pressable nb-focusable flex-1 py-2 text-[13px] font-semibold rounded-lg",
+                    effectiveTarget === t
+                      ? "bg-ink text-bg"
+                      : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
+                    savingTarget && effectiveTarget !== t
+                      ? "opacity-50 pointer-events-none"
+                      : "",
+                  )}
+                >
+                  {t}%
+                </button>
+              ))}
             </div>
             {targetError && (
               <p role="alert" className="nb-fade text-[12px] font-medium text-danger mt-2">

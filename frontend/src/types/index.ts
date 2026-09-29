@@ -51,8 +51,6 @@ export interface DashboardResponse {
   danger_count: number;
   total_subjects: number;
   target: number;
-  target_floor: number;
-  target_goal: number;
   phase: {
     name: string;
     start_date: string;
@@ -118,8 +116,6 @@ export interface SubjectForecast {
 
 export interface SemesterForecastResponse {
   target: number;
-  target_floor: number;
-  target_goal: number;
   phase: {
     name: string;
     start_date: string;
@@ -168,8 +164,6 @@ export interface TodayForecastResponse {
   effective_day: string | null;
   is_override: boolean;
   target: number;
-  target_floor: number;
-  target_goal: number;
   classes: TodayForecastClass[];
 }
 

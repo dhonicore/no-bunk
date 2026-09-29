@@ -20,8 +20,6 @@ interface User {
   batch: string;
   onboarded: boolean;
   attendance_target: number;
-  target_floor: number;
-  target_goal: number;
 }
 
 interface AuthStateContextValue {
@@ -67,7 +65,7 @@ async function fetchProfileWithToken(
   });
 
   if (res.status === 404) {
-    return { id: userId, name: "", email: "", section: "", batch: "", onboarded: false, attendance_target: 85, target_floor: 85, target_goal: 85 };
+    return { id: userId, name: "", email: "", section: "", batch: "", onboarded: false, attendance_target: 85 };
   }
 
   if (res.status === 409) {
@@ -93,8 +91,6 @@ async function fetchProfileWithToken(
     batch: profile.batch ?? "",
     onboarded: profile.onboarded ?? false,
     attendance_target: Number(profile.attendance_target ?? 85),
-    target_floor: Number(profile.target_floor ?? profile.attendance_target ?? 85),
-    target_goal: Number(profile.target_goal ?? profile.attendance_target ?? 85),
   };
 }
 
@@ -148,8 +144,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             batch: "",
             onboarded: false,
             attendance_target: 85,
-            target_floor: 85,
-            target_goal: 85,
           });
           setStatus("authenticated");
         }
@@ -200,7 +194,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setAttendanceTarget = useCallback((target: number) => {
-    setUser((prev) => (prev ? { ...prev, attendance_target: target, target_goal: target } : prev));
+    setUser((prev) => (prev ? { ...prev, attendance_target: target } : prev));
   }, []);
 
   const stateValue = useMemo<AuthStateContextValue>(
