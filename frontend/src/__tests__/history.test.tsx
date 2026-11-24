@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { AuthProvider } from '../lib/auth';
@@ -205,6 +205,10 @@ function clearHistoryCache() {
 }
 
 beforeEach(() => {
+  // Fixed-date fixtures assume this "today"; only Date is faked so waitFor
+  // and the real retry timers keep working.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-09-20T12:00:00'));
   vi.clearAllMocks();
   mockFetchMe();
   localStorage.clear();
@@ -225,6 +229,10 @@ beforeEach(() => {
   vi.mocked(patchUser).mockResolvedValue(undefined);
   vi.mocked(recordAttendance).mockResolvedValue(undefined);
   vi.mocked(deleteAttendance).mockResolvedValue({ message: 'record deleted', deleted: true });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('attendance history', () => {

@@ -124,11 +124,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       if (session?.user) {
         try {
+          // Mark this as fetched BEFORE awaiting: Supabase can fire a
+          // trailing SIGNED_IN while the request is still in flight, and
+          // that must not kick off a duplicate /api/users/me call.
+          profileFetched.current = true;
           const profile = await fetchProfileWithToken(
             session.user.id,
             session.access_token,
           );
-          profileFetched.current = true;
           setConflict(null);
           setUser(profile);
           setStatus("authenticated");

@@ -12,7 +12,7 @@ import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../lib/so
 import { cn, formatTime } from "../lib/utils";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import {
-  isoDateString,
+  useTodayISO,
   addDaysISO,
   isValidISODate,
   prettyDay,
@@ -216,7 +216,7 @@ export function History() {
   const [params, setParams] = useSearchParams();
   const [soundOn] = useSoundEnabled();
 
-  const todayISO = isoDateString(new Date());
+  const todayISO = useTodayISO();
   const yesterdayISO = addDaysISO(todayISO, -1);
 
   // Semester bounds clamp the strip (and the deep link) so history never
@@ -224,8 +224,11 @@ export function History() {
   // the dashboard, so this is usually already warm.
   const semQuery = useCachedQuery("semester-forecast", fetcherSemesterForecast);
   const semStart = semQuery.data?.semester?.start_date ?? null;
-  const windowStart = addDaysISO(todayISO, -(STRIP_DAYS - 1));
-  const minISO = semStart && semStart > windowStart ? semStart : windowStart;
+  const windowStart = addDaysISO(todayISO, -STRIP_DAYS);
+  const rawMin = semStart && semStart > windowStart ? semStart : windowStart;
+  // A semester starting in the future must not empty the strip: keep the
+  // lower bound at or before yesterday so the clamp can never ping-pong.
+  const minISO = rawMin > yesterdayISO ? windowStart : rawMin;
 
   const coerceParam = (raw: string | null): string => {
     if (isValidISODate(raw) && raw <= todayISO) return raw;
@@ -251,7 +254,9 @@ export function History() {
     setParams({ date: iso }, { replace: true, preventScrollReset: true });
   };
 
-  // Clamp once bounds arrive; keep future dates out entirely.
+  // Clamp once bounds arrive; keep future dates out entirely. minISO is
+  // bounded to <= yesterdayISO, so these cases are disjoint and a single
+  // step settles — the effect cannot oscillate between two bounds.
   useEffect(() => {
     if (selected < minISO) setSelected(minISO);
     else if (selected > todayISO) setSelected(yesterdayISO);

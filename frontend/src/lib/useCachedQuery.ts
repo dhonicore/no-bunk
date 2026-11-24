@@ -87,11 +87,21 @@ export function useCachedQuery<T>(
   const [loading, setLoading] = useState(!cached);
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const keyRef = useRef(key);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasDataRef = useRef(!!cached);
   const retryCountRef = useRef(0);
 
   const runFetch = useCallback(
     (force: boolean, isRetry = false): Promise<void> => {
+      // Pin the key this request belongs to. If the hook has moved on to a
+      // different key by the time it settles, its result must be dropped.
+      const requestKey = key;
+      // A new request supersedes any retry still queued from an older one.
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
       if (!force && isFresh(key)) {
         const entry = cache.get(key) as CacheEntry<T> | undefined;
         if (entry) {
@@ -106,26 +116,29 @@ export function useCachedQuery<T>(
 
       return fetchAndCache(key, fetcher, force)
         .then((result) => {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || requestKey !== keyRef.current) return;
           setData(result);
           setError(null);
           retryCountRef.current = 0;
         })
         .catch((err) => {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || requestKey !== keyRef.current) return;
           const attempt = retryCountRef.current + 1;
           if (attempt < MAX_RETRIES) {
             retryCountRef.current = attempt;
             // Exponential backoff: 1s, 2s, 4s
             const delay = RETRY_DELAY_MS * Math.pow(2, attempt - 1);
-            setTimeout(() => runFetch(true, true), delay);
+            retryTimerRef.current = setTimeout(() => {
+              retryTimerRef.current = null;
+              void runFetch(true, true);
+            }, delay);
             return;
           }
           setError(err instanceof Error ? err.message : "Request failed");
           retryCountRef.current = 0;
         })
         .finally(() => {
-          if (mountedRef.current) setLoading(false);
+          if (mountedRef.current && requestKey === keyRef.current) setLoading(false);
         });
     },
     [key, fetcher],
@@ -133,11 +146,18 @@ export function useCachedQuery<T>(
 
   useEffect(() => {
     mountedRef.current = true;
+    // Sync before fetching so a response from the previous key is recognised
+    // as stale even if it resolves during this very effect.
+    keyRef.current = key;
     runFetch(false);
     return () => {
       mountedRef.current = false;
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
     };
-  }, [runFetch]);
+  }, [runFetch, key]);
 
   const refetch = useCallback((): Promise<void> => {
     retryCountRef.current = 0;

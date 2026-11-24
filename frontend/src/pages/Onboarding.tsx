@@ -83,7 +83,7 @@ const INITIAL: OnboardingState = {
 };
 
 export function Onboarding() {
-  const { completeOnboarding } = useAuth();
+  const { completeOnboarding, refreshProfile } = useAuth();
   const navigate = useNavigate();
   const [state, setState] = useState<OnboardingState>(INITIAL);
   const { profile, baseline, step, loading, error, submitting } = state;
@@ -171,6 +171,10 @@ export function Onboarding() {
         await setBaselines(toSave);
       }
 
+      // Reload the profile so the freshly saved name/target are authoritative
+      // before the app treats onboarding as complete (otherwise the shell can
+      // keep showing the pre-onboarding placeholder profile).
+      await refreshProfile();
       completeOnboarding();
       navigate("/dashboard", { replace: true });
     } catch (err) {
@@ -180,7 +184,7 @@ export function Onboarding() {
         error: err instanceof Error ? err.message : "Failed to save. Try again.",
       }));
     }
-  }, [baseline, profile, completeOnboarding, navigate]);
+  }, [baseline, profile, completeOnboarding, refreshProfile, navigate]);
 
   const progress = ((step - 1) / 3) * 100;
 

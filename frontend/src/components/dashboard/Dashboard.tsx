@@ -11,7 +11,7 @@ import {
   deleteAttendance,
   patchUser,
 } from "../../lib/api";
-import { cn, isoDateString, addDaysISO } from "../../lib/utils";
+import { cn, useTodayISO, addDaysISO } from "../../lib/utils";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../../lib/sound";
 import { useCachedQuery, invalidateCache } from "../../lib/useCachedQuery";
@@ -96,7 +96,8 @@ export function Dashboard() {
   // Yesterday's sessions, shared cache key with the History screen so the
   // detail view is warm when the student taps through. Silent on failure:
   // this nudge must never break the dashboard.
-  const yesterdayISO = addDaysISO(isoDateString(new Date()), -1);
+  const todayISO = useTodayISO();
+  const yesterdayISO = addDaysISO(todayISO, -1);
   const yesterdayFetcher = useCallback(
     () => fetchTodayForecast(yesterdayISO),
     [yesterdayISO],
@@ -305,10 +306,17 @@ export function Dashboard() {
           playConfirm();
           vibrateTick();
         }
+        // Every view that derives from attendance is now stale: refresh the
+        // whole set (as on target change), not just today + dashboard.
         invalidateCache("dashboard");
         invalidateCache("today-forecast");
-        dashQuery.refetch();
-        todayQuery.refetch();
+        invalidateCache("semester-forecast");
+        invalidateCache("upcoming-forecast");
+        invalidateCache("user-profile");
+        void dashQuery.refetch();
+        void todayQuery.refetch();
+        void semesterQuery.refetch();
+        void upcomingQuery.refetch();
       } catch (err) {
         console.error("Failed to record attendance:", err);
         setLocalRecords((prev) => {
@@ -325,16 +333,19 @@ export function Dashboard() {
         setRecordingId(null);
       }
     },
-    [today, soundOn, dashQuery, todayQuery],
+    [today, soundOn, dashQuery, todayQuery, semesterQuery, upcomingQuery],
   );
 
   const handleUndo = useCallback(
     async (subjectId: string) => {
       if (!today || recordingId === subjectId) return;
-      // Previous confirmed value comes from the server: a failed DELETE
-      // leaves it untouched, so reverting is just dropping local state.
-      const prevStatus =
-        today.classes.find((c) => c.subject_id === subjectId)?.recorded_status ?? null;
+      // Effective status = the latest local tap if one exists (a just-tapped
+      // mark may not be on the server yet), otherwise the server's value.
+      // A failed DELETE leaves either untouched, so reverting is just
+      // dropping local state.
+      const prevStatus = Object.hasOwn(localRecords, subjectId)
+        ? localRecords[subjectId]
+        : (today.classes.find((c) => c.subject_id === subjectId)?.recorded_status ?? null);
       if (!prevStatus) return;
       if (soundOn) primeAudio();
       // Optimistic unmark: null-valued key (see hasOwn merge above).
@@ -351,8 +362,13 @@ export function Dashboard() {
         }
         invalidateCache("dashboard");
         invalidateCache("today-forecast");
-        dashQuery.refetch();
-        todayQuery.refetch();
+        invalidateCache("semester-forecast");
+        invalidateCache("upcoming-forecast");
+        invalidateCache("user-profile");
+        void dashQuery.refetch();
+        void todayQuery.refetch();
+        void semesterQuery.refetch();
+        void upcomingQuery.refetch();
       } catch (err) {
         console.error("Failed to undo attendance:", err);
         setLocalRecords((prev) => {
@@ -372,7 +388,7 @@ export function Dashboard() {
         setRecordingId(null);
       }
     },
-    [today, recordingId, soundOn, dashQuery, todayQuery],
+    [today, recordingId, soundOn, localRecords, dashQuery, todayQuery, semesterQuery, upcomingQuery],
   );
 
   if (loading && !dash) {

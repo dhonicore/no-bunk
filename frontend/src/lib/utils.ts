@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+
 export function cn(...classes: (string | undefined | null | false)[]): string {
   return classes.filter(Boolean).join(" ");
 }
@@ -19,6 +21,34 @@ export function isoDateString(d: Date): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${d.getFullYear()}-${m}-${day}`;
+}
+
+/**
+ * Today's local YYYY-MM-DD, kept current across midnight. Schedules a timer
+ * for the next local midnight and cleans it up on unmount.
+ */
+export function useTodayISO(): string {
+  const [todayISO, setTodayISO] = useState(() => isoDateString(new Date()));
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const scheduleMidnight = () => {
+      const now = new Date();
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      timer = setTimeout(() => {
+        setTodayISO(isoDateString(new Date()));
+        scheduleMidnight();
+      }, nextMidnight.getTime() - now.getTime());
+    };
+
+    scheduleMidnight();
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, []);
+
+  return todayISO;
 }
 
 /** Shift a YYYY-MM-DD string by whole days, staying in local time. */
