@@ -87,6 +87,10 @@ def resolve_backfill_cutoff(
         return matches[0]
     if len(matches) > 1 and blocking_dates is not None:
         low, high = matches[0], matches[-1]
+        # The baseline covers its cutoff day INCLUSIVELY. A record on `low`
+        # is excluded by both candidates, so it cannot distinguish them; a
+        # record in (low, high] is included by `low` but excluded by `high`
+        # and therefore makes the choice real.
         hit = any(low < d <= high for d in blocking_dates if d is not None)
         if not hit:
             return high

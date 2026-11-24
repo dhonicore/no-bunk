@@ -5,6 +5,12 @@
 -- so the publishable/anon key can't read or write any data.
 -- These policies grant full access to the anon role for development.
 --
+-- !! DEV ONLY — NEVER RUN THIS ON PRODUCTION !!
+-- It grants anon write access to every table, including other users' rows.
+-- Production uses 005 (user-scoped policies) followed by 009 (shared tables
+-- are SELECT-only). Running this file after 005/009 reopens those writes;
+-- re-run 009 to restore the lockdown.
+--
 -- Safe to re-run: drops existing policies before creating them.
 
 DO $$ BEGIN

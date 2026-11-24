@@ -92,7 +92,10 @@ def recovery_needed(attended: int, total: int, target_pct: float) -> int:
     if denom <= 0:
         return 0
 
-    if percentage(attended, total) >= target_pct:
+    # Compare EXACTLY, never via the 1-decimal display percentage:
+    # 96/113 = 84.96% rounds to "85.0%", but a student at 84.96% still needs
+    # one more class to actually reach an 85% target.
+    if total > 0 and Fraction(attended, total) >= target_fraction(target_pct):
         return 0
 
     # NOTE: subtract a tiny epsilon before ceil. When the exact answer is
@@ -251,24 +254,28 @@ def effective_day_of_week(
     Note: 'cancel_subject' overrides do not affect day-of-week resolution;
     they are handled during session filtering in resolve_today_schedule.
     """
-    for o in overrides:
-        o_date = o["override_date"] if isinstance(o, dict) else o.override_date
+    matching = [
+        o for o in overrides
+        if (o["override_date"] if isinstance(o, dict) else o.override_date) == target_date
+    ]
+
+    # Priority is by TYPE, not by row order. Several overrides can share a
+    # date (e.g. replace the day AND cancel one subject); a custom or
+    # cancel_subject row must never mask an "off"/"replace_day" row that
+    # happens to be stored later. "custom"/"cancel_subject" do not change the
+    # day of week — they are applied during session filtering instead.
+    if any(
+        (o["override_type"] if isinstance(o, dict) else o.override_type) == "off"
+        for o in matching
+    ):
+        return None
+
+    for o in matching:
         o_type = o["override_type"] if isinstance(o, dict) else o.override_type
-
-        if o_date != target_date:
-            continue
-
-        if o_type == "off":
-            return None
-
         if o_type == "replace_day":
             target_dow = o.get("target_day_of_week") if isinstance(o, dict) else o.target_day_of_week
             if target_dow is not None:
                 return target_dow
-
-        # "custom" and "cancel_subject" overrides are handled at the
-        # route/service level or during session filtering, not here.
-        break
 
     return base_day_of_week
 

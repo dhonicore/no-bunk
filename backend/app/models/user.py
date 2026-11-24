@@ -34,8 +34,12 @@ class UserPatch(BaseModel):
     section: str | None = None
     batch: str | None = None
     attendance_target: int | None = Field(default=None, ge=0, le=100)
+    # Needed by the onboarding flow (it flips this once baselines are saved).
     onboarded: bool | None = None
-    semester_id: str | None = None
+    # semester_id is deliberately NOT patchable: enrollment is provisioned by
+    # the server and changing it client-side would point a user at another
+    # semester's timetable/targets while keeping their attendance rows.
+
 
     @field_validator("attendance_target")
     @classmethod

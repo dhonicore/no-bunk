@@ -1,6 +1,7 @@
 from datetime import date
 from fastapi import APIRouter
 from app.core.database import get_db
+from app.core.time import today_local
 
 router = APIRouter(prefix="/api/upcoming", tags=["upcoming"])
 
@@ -8,7 +9,7 @@ router = APIRouter(prefix="/api/upcoming", tags=["upcoming"])
 @router.get("/{semester_id}")
 def get_upcoming(semester_id: str):
     db = get_db()
-    today = date.today()
+    today = today_local()
 
     events_result = (
         db.table("events")

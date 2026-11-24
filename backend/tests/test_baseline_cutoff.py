@@ -193,16 +193,6 @@ def _release_client():
     app.dependency_overrides.pop(get_user_db, None)
 
 
-def _fixed_date(y: int, m: int, d: int):
-    """datetime.date subclass whose today() is pinned (for route tests)."""
-    class FixedDate(date):
-        @classmethod
-        def today(cls):
-            return cls(y, m, d)
-
-    return FixedDate
-
-
 # ═══════════════════════════════════════════════════════════════
 # 1. COUNTS SIDE — totals must apply the per-subject cutoff
 # ═══════════════════════════════════════════════════════════════
@@ -382,7 +372,7 @@ def test_set_baseline_stores_last_completed_session_as_cutoff():
     invalidate_semester_cache()
     client = _client(USER_ID, fake_db)
     try:
-        with patch("app.routes.attendance._date", _fixed_date(2026, 9, 14)):
+        with patch("app.routes.attendance.today_local", return_value=date(2026, 9, 14)):
             payload = {"baselines": [
                 {"subject_id": sid, "conducted": n, "present": n}
                 for sid, n in WEEK1_COUNTS.items() if n > 0
@@ -407,7 +397,7 @@ def test_set_baseline_rejects_counts_beyond_the_cutoff():
     invalidate_semester_cache()
     client = _client(USER_ID, fake_db)
     try:
-        with patch("app.routes.attendance._date", _fixed_date(2026, 9, 15)):  # class day
+        with patch("app.routes.attendance.today_local", return_value=date(2026, 9, 15)):  # class day
             # counts through TODAY (2026-09-15) = math 4 > counts through cutoff
             payload = {"baselines": [
                 {"subject_id": sid, "conducted": n, "present": n}
@@ -434,7 +424,7 @@ def test_onboarding_scheduled_counts_stop_at_the_cutoff():
     invalidate_semester_cache()
     client = _client(USER_ID, fake_db)
     try:
-        with patch("app.routes.onboarding.date", _fixed_date(2026, 9, 15)):  # class day
+        with patch("app.routes.onboarding.today_local", return_value=date(2026, 9, 15)):  # class day
             resp = client.get("/api/onboarding/scheduled-counts")
         assert resp.status_code == 200, resp.text
         data = resp.json()

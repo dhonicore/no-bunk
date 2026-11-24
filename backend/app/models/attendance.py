@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from datetime import date, datetime
 from enum import Enum
 
@@ -51,6 +51,15 @@ class AttendanceRecordCreate(BaseModel):
     subject_id: str
     date: date
     status: AttendanceStatus
+
+    @field_validator("status")
+    @classmethod
+    def _reject_cancelled(cls, v: AttendanceStatus) -> AttendanceStatus:
+        # "cancelled" is a server-managed schedule state, never a user mark.
+        # Accepting it would silently erase attendance via upsert.
+        if v == AttendanceStatus.CANCELLED:
+            raise ValueError("status must be present or absent")
+        return v
 
 
 class AttendanceRecordBulk(BaseModel):

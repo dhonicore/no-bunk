@@ -10,13 +10,14 @@ from app.models.attendance import (
     AttendanceBaselineCreate,
     AttendanceBaselineBulk,
 )
-from app.services.attendance import is_holiday, effective_day_of_week
+from app.services.attendance import is_holiday, effective_day_of_week, resolve_today_schedule
 from app.services.semester import (
     SemesterContext,
     baseline_as_of_date,
     baseline_created_date,
     load_semester_context,
 )
+from app.core.time import today_local
 
 router = APIRouter(prefix="/api/attendance", tags=["attendance"])
 
@@ -27,6 +28,11 @@ router = APIRouter(prefix="/api/attendance", tags=["attendance"])
 def _validate_user(db, user_id: str, claims: dict | None = None) -> dict:
     """Fetch and return user, provisioning first-time users instead of 404."""
     return ensure_user_exists(db, user_id, claims or {})
+
+
+def _is_unique_violation(error: Exception) -> bool:
+    """Postgres 23505 — the only unique key on this INSERT is (user, subject, date)."""
+    return getattr(error, "code", None) == "23505" or "23505" in str(error)
 
 
 def _parse_iso_date(value) -> _date | None:
@@ -52,7 +58,7 @@ def _count_scheduled_classes(
     for callers that do not already hold a SemesterContext.
     """
     if through is None:
-        through = _date.today()
+        through = today_local()
     try:
         ctx = load_semester_context(db, semester_id)
     except ValueError:
@@ -80,48 +86,52 @@ def _validate_scheduled_from_ctx(
     target_date: _date,
 ):
     """
-    Validate that the subject is scheduled for this user's section/batch on this date.
-    Uses the cached SemesterContext instead of querying the DB directly.
-    Raises 400 if not scheduled.
+    Validate that a real attendance-bearing session exists for this subject
+    on this date, for the user's section/batch.
+
+    The decision is delegated to the SAME engine that generates every other
+    count in the product (resolve_today_schedule), so blackout dates,
+    cancel_subject overrides, holidays, off days, replace_day overrides and
+    lab-batch resolution can never disagree with the forecast: a session the
+    engine says does not exist cannot be recorded here.
     """
-    dow = target_date.weekday()
+    # A record is a log of a class that already happened. Future dates and
+    # dates outside the semester have no business in attendance_records —
+    # they would inflate the totals while remaining_classes still counts the
+    # same session (double counting).
+    if target_date > today_local():
+        raise HTTPException(status_code=400, detail="Cannot record attendance for a future date")
+    if target_date < ctx.start_date or target_date > ctx.end_date:
+        raise HTTPException(status_code=400, detail="Date is outside the semester")
 
     if is_holiday(target_date, ctx.holidays):
         raise HTTPException(status_code=400, detail="Cannot record attendance on a holiday")
 
-    effective_dow = effective_day_of_week(target_date, dow, ctx.overrides)
-
+    effective_dow = effective_day_of_week(target_date, target_date.weekday(), ctx.overrides)
     if effective_dow is None:
         raise HTTPException(status_code=400, detail="No classes scheduled for this date (day off)")
 
-    matched = False
-    for e in ctx.entries:
-        e_section = e.get("section", "")
-        e_batch = e.get("batch")
-        e_dow = e.get("day_of_week")
-        e_subject = e.get("subject_id")
-
-        if e_section != section or e_dow != effective_dow or e_subject != subject_id:
-            continue
-
-        # Batch filtering mirrors the engine's resolve_today_schedule logic:
-        # - batch=None (theory): skip batch-specific entries
-        # - batch set (lab): match theory (e_batch=None) or exact batch
-        if batch is not None:
-            if e_batch is not None and e_batch != batch:
-                continue
-        else:
-            if e_batch is not None:
-                continue
-
-        matched = True
-        break
-
-    if not matched:
+    classes = resolve_today_schedule(
+        target_date=target_date,
+        base_day_of_week=target_date.weekday(),
+        entries=ctx.entries,
+        holidays=ctx.holidays,
+        overrides=ctx.overrides,
+        section=section,
+        batch=batch,
+        subject_map=ctx.subject_map,
+        blackout_dates=ctx.blackout_dates,
+    )
+    sessions = [c for c in classes if c.get("subject_id") == subject_id]
+    if not sessions:
         raise HTTPException(
             status_code=400,
             detail=f"Subject is not scheduled for your section/batch on {target_date.isoformat()}",
         )
+    # A subject can have TWO sessions on one day (Friday Java). The UI groups
+    # them into one markable row, so that single row must contribute both
+    # sessions to conducted/present — otherwise totals undercount (47 vs 48).
+    return len(sessions)
 
 
 def _check_baseline_overlap(db, user_id: str, subject_id: str, target_date: _date) -> None:
@@ -219,7 +229,7 @@ def set_baseline(
     #
     # No semester assigned → no schedule exists to derive a class day from;
     # keep today (such a baseline cannot cover any class anyway).
-    as_of_date = _date.today()
+    as_of_date = today_local()
     if semester_id:
         section = user.get("section", "A")
         batch = user.get("batch")
@@ -229,7 +239,7 @@ def set_baseline(
             ctx = None
 
         if ctx is not None:
-            as_of_date = baseline_as_of_date(ctx, section, batch, _date.today())
+            as_of_date = baseline_as_of_date(ctx, section, batch, today_local())
 
         # `conducted` may only cover classes held through the cutoff.
         scheduled = _count_scheduled_classes(db, semester_id, section, batch, as_of_date)
@@ -250,6 +260,32 @@ def set_baseline(
                 raise HTTPException(
                     status_code=400,
                     detail=f"conducted ({b.conducted}) exceeds scheduled ({max_scheduled}) for {name}",
+                )
+
+            # A baseline covers attendance through as_of_date INCLUSIVELY.
+            # Re-submitting with a later cutoff would silently exclude any
+            # records already logged in between (count_records_after_cutoffs
+            # drops record.date <= cutoff). Refuse instead of losing them.
+            records = (
+                db.table("attendance_records")
+                .select("id, date")
+                .eq("user_id", user_id)
+                .eq("subject_id", b.subject_id)
+                .execute()
+            ).data or []
+            covered = [
+                r for r in records
+                if (d := _parse_iso_date(r.get("date"))) is not None and d <= as_of_date
+            ]
+            if covered:
+                name = subject_names.get(b.subject_id, b.subject_id)
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{name} has {len(covered)} attendance record(s) on or before "
+                        f"{as_of_date.isoformat()}. Delete or adjust them before moving "
+                        "the baseline cutoff forward — they would otherwise stop counting."
+                    ),
                 )
 
     rows = []
@@ -341,7 +377,9 @@ def mark_record(
 
     # 3. Validate subject + schedule using cached context (0 DB queries)
     _validate_subject_from_ctx(ctx, record.subject_id)
-    _validate_scheduled_from_ctx(ctx, section, batch, record.subject_id, record.date)
+    session_count = _validate_scheduled_from_ctx(
+        ctx, section, batch, record.subject_id, record.date
+    )
 
     # 4. Check if record already exists (upsert by user_id, subject_id, date)
     existing = (
@@ -363,17 +401,35 @@ def mark_record(
     if existing.data:
         result = (
             db.table("attendance_records")
-            .update({"status": record.status.value})
+            .update({"status": record.status.value, "session_count": session_count})
             .eq("id", existing.data[0]["id"])
             .execute()
         )
     else:
-        result = db.table("attendance_records").insert({
-            "user_id": user_id,
-            "subject_id": record.subject_id,
-            "date": record.date.isoformat(),
-            "status": record.status.value,
-        }).execute()
+        try:
+            result = db.table("attendance_records").insert({
+                "user_id": user_id,
+                "subject_id": record.subject_id,
+                "date": record.date.isoformat(),
+                "status": record.status.value,
+                "session_count": session_count,
+            }).execute()
+        except Exception as exc:
+            if not _is_unique_violation(exc):
+                raise
+            # Two concurrent marks for the same key: the loser must not
+            # become a 500. Re-read the winning row and return it — an upsert
+            # from the caller's point of view.
+            result = (
+                db.table("attendance_records")
+                .select("*")
+                .eq("user_id", user_id)
+                .eq("subject_id", record.subject_id)
+                .eq("date", record.date.isoformat())
+                .execute()
+            )
+            if not result.data:
+                raise
 
     return {"message": "record marked", "data": result.data[0]}
 
@@ -401,13 +457,12 @@ def mark_records_bulk(
         raise HTTPException(status_code=400, detail="Semester not found")
 
     # Validate all subjects + schedules using cached context (0 DB queries per record)
+    session_counts: dict[tuple[str, str], int] = {}
     for r in payload.records:
         _validate_subject_from_ctx(ctx, r.subject_id)
-        _validate_scheduled_from_ctx(ctx, section, batch, r.subject_id, r.date)
-
-    # Check baseline overlap for all records
-    for r in payload.records:
-        _check_baseline_overlap(db, user_id, r.subject_id, r.date)
+        session_counts[(r.subject_id, r.date.isoformat())] = _validate_scheduled_from_ctx(
+            ctx, section, batch, r.subject_id, r.date
+        )
 
     # Batch-fetch existing records for this user in one query instead of N queries
     dates = [r.date.isoformat() for r in payload.records]
@@ -424,6 +479,18 @@ def mark_records_bulk(
         for rec in existing_records
     }
 
+    # Only NEW records can double-count against a baseline. Updates to an
+    # existing row (and later duplicates of the same key inside this batch)
+    # leave the conducted count unchanged — the single-record endpoint has
+    # followed this rule since b63fc6f; bulk must agree.
+    checked_keys: set[tuple[str, str]] = set()
+    for r in payload.records:
+        key = (r.subject_id, r.date.isoformat())
+        if key in existing_map or key in checked_keys:
+            continue
+        checked_keys.add(key)
+        _check_baseline_overlap(db, user_id, r.subject_id, r.date)
+
     # Batch upsert: separate into inserts and updates
     updates = []
     inserts = []
@@ -438,12 +505,20 @@ def mark_records_bulk(
         existing_id = existing_map.get(key)
 
         if existing_id:
-            updates.append({"id": existing_id, "status": r.status.value})
+            updates.append({
+                "id": existing_id,
+                "status": r.status.value,
+                "session_count": session_counts[key],
+            })
             updated += 1
         elif key in seen_keys:
             # Duplicate within the same batch: update the earlier insert
             prev_idx = seen_keys[key]
-            inserts[prev_idx] = {**inserts[prev_idx], "status": r.status.value}
+            inserts[prev_idx] = {
+                **inserts[prev_idx],
+                "status": r.status.value,
+                "session_count": session_counts[key],
+            }
             updated += 1
         else:
             seen_keys[key] = len(inserts)
@@ -452,13 +527,14 @@ def mark_records_bulk(
                 "subject_id": r.subject_id,
                 "date": r.date.isoformat(),
                 "status": r.status.value,
+                "session_count": session_counts[key],
             })
             created += 1
 
     # Execute batched DB operations
     for u in updates:
         db.table("attendance_records").update(
-            {"status": u["status"]}
+            {"status": u["status"], "session_count": u["session_count"]}
         ).eq("id", u["id"]).execute()
 
     if inserts:
@@ -552,7 +628,7 @@ def get_today_records(
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
     else:
-        d = _date.today()
+        d = today_local()
 
     result = (
         db.table("attendance_records")

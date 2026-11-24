@@ -735,9 +735,7 @@ def test_api_timetable_week_and_today():
 
     client, gen = _client()
     try:
-        with patch("app.routes.timetable._date") as mock_date:
-            mock_date.today.return_value = date(2026, 9, 19)
-            mock_date.side_effect = lambda *args, **kw: date(*args, **kw)
+        with patch("app.routes.timetable.today_local", return_value=date(2026, 9, 19)):
 
             week = client.get("/api/timetable/week")
             assert week.status_code == 200, week.text

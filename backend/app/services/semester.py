@@ -177,9 +177,13 @@ def count_records_after_cutoffs(records, cutoffs, subject_ids=None) -> dict[str,
             if rec_date is not None and rec_date <= cutoff:
                 continue  # already covered by the baseline
         bucket = totals.setdefault(sid, {"conducted": 0, "present": 0})
-        bucket["conducted"] += 1
+        # One UI row can represent several same-day sessions of a subject
+        # (e.g. Friday Java x2). The record stores how many it covers so the
+        # totals agree with the schedule engine instead of undercounting.
+        weight = max(1, int(r.get("session_count") or 1))
+        bucket["conducted"] += weight
         if r.get("status") == "present":
-            bucket["present"] += 1
+            bucket["present"] += weight
     return totals
 
 
@@ -366,73 +370,51 @@ def _load_semester_context_from_db(db, semester_id: str) -> SemesterContext:
     sem = sem_result.data[0]
 
     # ── 5 independent reads in parallel ─────────────────────
-    def _fetch_entries():
-        try:
-            return (
-                db.table("timetable_entries").select("*").eq("semester_id", semester_id).execute().data
-                or []
-            )
-        except Exception:
-            return []
-
-    def _fetch_holidays():
+    # These tables are the schedule's source of truth. A failed read must
+    # fail the request, never silently degrade to "no entries/events": an
+    # empty events list would turn IAT/exam blackouts into ordinary class
+    # days and hand students phantom bunk budgets.
+    def _read(table: str, columns: str) -> list:
         for attempt in (1, 2):
             try:
-                raw = (
-                    db.table("holidays").select("date").eq("semester_id", semester_id).execute().data
+                return (
+                    db.table(table)
+                    .select(columns)
+                    .eq("semester_id", semester_id)
+                    .execute()
+                    .data
                     or []
                 )
-                return [
-                    {"date": _to_date(h.get("date"))}
-                    for h in raw
-                    if h.get("date") is not None
-                ]
             except httpx.RequestError:
                 if attempt == 2:
                     raise
+        return []  # unreachable, keeps the type checker happy
+
+    def _fetch_entries():
+        return _read("timetable_entries", "*")
+
+    def _fetch_holidays():
+        return [
+            {"date": _to_date(h.get("date"))}
+            for h in _read("holidays", "date")
+            if h.get("date") is not None
+        ]
 
     def _fetch_overrides():
-        try:
-            data = (
-                db.table("timetable_overrides")
-                .select("override_date, override_type, target_day_of_week, subject_id")
-                .eq("semester_id", semester_id)
-                .execute()
-                .data
-                or []
-            )
-            for o in data:
-                if isinstance(o.get("override_date"), str):
-                    o["override_date"] = _to_date(o["override_date"])
-            return data
-        except Exception:
-            return []
+        data = _read(
+            "timetable_overrides",
+            "override_date, override_type, target_day_of_week, subject_id",
+        )
+        for o in data:
+            if isinstance(o.get("override_date"), str):
+                o["override_date"] = _to_date(o["override_date"])
+        return data
 
     def _fetch_events():
-        try:
-            return (
-                db.table("events")
-                .select("title, date, category, notes")
-                .eq("semester_id", semester_id)
-                .execute()
-                .data
-                or []
-            )
-        except Exception:
-            return []
+        return _read("events", "title, date, category, notes")
 
     def _fetch_subjects():
-        try:
-            return (
-                db.table("subjects")
-                .select("id, name, is_lab")
-                .eq("semester_id", semester_id)
-                .execute()
-                .data
-                or []
-            )
-        except Exception:
-            return []
+        return _read("subjects", "id, name, is_lab")
 
     results = {}
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -626,11 +608,16 @@ def blackout_title_for(ctx: SemesterContext, target: _date) -> str | None:
         day = _to_date(raw)
         if day is None:
             continue
+        # Only events that actually suppress classes may explain a blackout.
+        # A parents_meet/general row sharing an IAT date must not steal the
+        # label (and a non-blackout event alone is never a blackout).
+        category = str(e.get("category", "") if isinstance(e, dict) else getattr(e, "category", ""))
+        if category not in engine.BLACKOUT_CATEGORIES:
+            continue
         title = e.get("title") if isinstance(e, dict) else getattr(e, "title", "")
         title = str(title or "")
         if day == target:
             return title or "Exam / event — no classes"
-        category = e.get("category", "") if isinstance(e, dict) else getattr(e, "category", "")
         notes = e.get("notes", "") if isinstance(e, dict) else getattr(e, "notes", "")
         if category == "iat" and "End date:" in str(notes):
             try:

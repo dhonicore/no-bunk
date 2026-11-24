@@ -1,5 +1,4 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date as _date
 
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
@@ -15,8 +14,8 @@ from app.services.semester import (
     count_records_after_cutoffs,
     load_semester_context,
 )
-from app.routes.forecast import _resolve_target, _fetch_active_phase_by_date
 from app.services.target import resolve_floor_and_goal
+from app.core.time import today_local
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -51,7 +50,7 @@ def get_dashboard(
     # Fetch phases + user-specific data in parallel.
     def _fetch_phase():
         # Fetch phase by date (not is_active flag) for display.
-        today = _date.today()
+        today = today_local()
         try:
             phase_result = (
                 db.table("phases")
@@ -126,7 +125,7 @@ def get_dashboard(
     # `goal` (max(user_target, floor)) is captured but deliberately NOT
     # used: approved design is planning_target = raw user target, no clamp.
     # `target` in the response stays = the user's stored preference.
-    today = _date.today()
+    today = today_local()
     floor, goal = resolve_floor_and_goal(db, user_target, semester_id, today)
     status_target = float(floor)
     planning_target = float(user_target) if user_target > 0 else 85.0

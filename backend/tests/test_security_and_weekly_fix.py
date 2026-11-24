@@ -615,9 +615,7 @@ def test_api_weekly_holiday_in_current_week():
 
     client, gen = _client()
     try:
-        with patch("app.routes.timetable._date") as mock_date:
-            mock_date.today.return_value = date(2026, 9, 19)
-            mock_date.side_effect = lambda *args, **kw: date(*args, **kw)
+        with patch("app.routes.timetable.today_local", return_value=date(2026, 9, 19)):
 
             resp = client.get("/api/timetable/week")
             assert resp.status_code == 200, resp.text
@@ -644,9 +642,7 @@ def test_api_weekly_normal_day_has_classes():
 
     client, gen = _client()
     try:
-        with patch("app.routes.timetable._date") as mock_date:
-            mock_date.today.return_value = date(2026, 9, 19)
-            mock_date.side_effect = lambda *args, **kw: date(*args, **kw)
+        with patch("app.routes.timetable.today_local", return_value=date(2026, 9, 19)):
 
             resp = client.get("/api/timetable/week")
             assert resp.status_code == 200, resp.text
@@ -674,9 +670,7 @@ def test_api_weekly_sunday_empty():
 
     client, gen = _client()
     try:
-        with patch("app.routes.timetable._date") as mock_date:
-            mock_date.today.return_value = date(2026, 9, 19)
-            mock_date.side_effect = lambda *args, **kw: date(*args, **kw)
+        with patch("app.routes.timetable.today_local", return_value=date(2026, 9, 19)):
 
             resp = client.get("/api/timetable/week")
             assert resp.status_code == 200, resp.text

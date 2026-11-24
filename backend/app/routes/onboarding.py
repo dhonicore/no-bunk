@@ -1,10 +1,10 @@
-from datetime import date
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
 from app.core.auth import get_current_user_id, get_auth_claims
 from app.routes.users import ensure_user_exists
 from app.services.semester import baseline_as_of_date, load_semester_context
+from app.core.time import today_local
 
 router = APIRouter(prefix="/api/onboarding", tags=["onboarding"])
 
@@ -49,7 +49,7 @@ def get_scheduled_counts(
         raise HTTPException(status_code=404, detail="Semester not found")
 
     semester_start = ctx.start_date
-    today = date.today()
+    today = today_local()
     counts_through = baseline_as_of_date(ctx, user_section, user_batch, today)
 
     if today < semester_start:

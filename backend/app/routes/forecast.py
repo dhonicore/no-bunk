@@ -28,12 +28,8 @@ from app.services.semester import (
     load_attendance_totals_and_today_status,
     load_semester_context,
 )
-from app.services.target import (
-    _fetch_active_phase_by_date,  # re-exported for app.routes.dashboard
-    _resolve_target,
-    resolve_targets,
-    resolve_floor_and_goal,
-)
+from app.services.target import resolve_targets
+from app.core.time import today_local
 
 router = APIRouter(prefix="/api/forecast", tags=["forecast"])
 
@@ -58,7 +54,7 @@ def get_semester_forecast(
     except ValueError:
         raise HTTPException(status_code=404, detail="Semester not found")
 
-    today = _date.today()
+    today = today_local()
     # Two targets, two roles:
     #   status_target   = floor (phase target) → eligibility (status/danger)
     #   planning_target = raw user target      → planning (can miss / attend X / can bunk)
@@ -182,7 +178,7 @@ def get_today_forecast(
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
     else:
-        resolved = _date.today()
+        resolved = today_local()
 
     try:
         ctx = load_semester_context(db, semester_id)
@@ -290,7 +286,7 @@ def get_upcoming_forecast(
     except ValueError:
         raise HTTPException(status_code=404, detail="Semester not found")
 
-    today = _date.today()
+    today = today_local()
     floor, _, _ = resolve_targets(db, user_target, semester_id, today)
     status_target = float(floor)
     planning_target = float(user_target) if user_target > 0 else 85.0

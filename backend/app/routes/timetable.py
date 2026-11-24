@@ -8,6 +8,7 @@ from app.routes.users import ensure_user_exists
 from app.services import attendance as engine
 from app.services.attendance import resolve_today_schedule
 from app.services.semester import blackout_title_for, load_semester_context
+from app.core.time import today_local
 
 router = APIRouter(prefix="/api/timetable", tags=["timetable"])
 
@@ -51,7 +52,7 @@ def get_today_schedule(
     semester_id = user.get("semester_id")
 
     if not semester_id:
-        return {"date": target_date or _date.today().isoformat(), "classes": [], "is_holiday": False}
+        return {"date": target_date or today_local().isoformat(), "classes": [], "is_holiday": False}
 
     # ── Resolve target date ──────────────────────────────────
     if target_date:
@@ -60,7 +61,7 @@ def get_today_schedule(
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
     else:
-        resolved_date = _date.today()
+        resolved_date = today_local()
 
     # ── Load the single schedule context ─────────────────────
     try:
@@ -133,7 +134,7 @@ def get_week_schedule(
         raise HTTPException(status_code=404, detail="Semester not found")
 
     days: list[dict] = []
-    today = _date.today()
+    today = today_local()
     monday = today - _timedelta(days=today.weekday())
     for dow in range(7):
         target = monday + _timedelta(days=dow)
