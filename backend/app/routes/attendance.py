@@ -1,3 +1,4 @@
+import logging
 from datetime import date as _date
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
@@ -20,6 +21,7 @@ from app.services.semester import (
 from app.core.time import today_local
 
 router = APIRouter(prefix="/api/attendance", tags=["attendance"])
+logger = logging.getLogger(__name__)
 
 
 # ─── Helpers ──────────────────────────────────────────────────
@@ -154,8 +156,9 @@ def _check_baseline_overlap(db, user_id: str, subject_id: str, target_date: _dat
     day is in the past for every legacy row). Rows missing both timestamps
     fail closed until backfilled.
 
-    Errors anywhere else in the lookup still fail open so a DB hiccup can
-    never lock a user out of marking attendance.
+    A failure of the lookup itself fails CLOSED (503): allowing an insert
+    when coverage cannot be determined would silently double-count
+    attendance. Transient DB errors are logged, not echoed to the client.
     """
     try:
         baseline = (
@@ -196,9 +199,13 @@ def _check_baseline_overlap(db, user_id: str, subject_id: str, target_date: _dat
             )
     except HTTPException:
         raise
-    except Exception:
-        # If baseline check fails for any reason, allow the record (fail open)
-        pass
+    except Exception as e:
+        logger.warning("Baseline overlap check unavailable for user=%s subject=%s: %s: %s",
+                       user_id, subject_id, type(e).__name__, e)
+        raise HTTPException(
+            status_code=503,
+            detail="Attendance validation is temporarily unavailable. Please retry.",
+        )
 
 
 # ─── Baselines ───────────────────────────────────────────────
@@ -214,6 +221,16 @@ def set_baseline(
     user = _validate_user(db, user_id, get_auth_claims(request))
 
     semester_id = user.get("semester_id")
+    section = user.get("section", "A")
+    batch = user.get("batch")
+
+    if not semester_id:
+        raise HTTPException(status_code=400, detail="User is not enrolled in a semester")
+
+    try:
+        ctx = load_semester_context(db, semester_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Semester not found")
 
     # Coverage cutoff: attendance ALREADY COMPLETED before tracking begins,
     # i.e. the last class day strictly before today (holidays, overrides,
@@ -226,67 +243,48 @@ def set_baseline(
     # exactly the coverage the baseline claims. Example: onboarding on
     # 2026-09-14 (a holiday, after a week starting 2026-09-08) →
     # as_of_date = 2026-09-12, the last day classes were actually held.
-    #
-    # No semester assigned → no schedule exists to derive a class day from;
-    # keep today (such a baseline cannot cover any class anyway).
-    as_of_date = today_local()
-    if semester_id:
-        section = user.get("section", "A")
-        batch = user.get("batch")
-        try:
-            ctx = load_semester_context(db, semester_id)
-        except ValueError:
-            ctx = None
+    as_of_date = baseline_as_of_date(ctx, section, batch, today_local())
 
-        if ctx is not None:
-            as_of_date = baseline_as_of_date(ctx, section, batch, today_local())
+    # `conducted` may only cover classes held through the cutoff, using the
+    # cohort stored on the authenticated user's row (never client input).
+    scheduled = _count_scheduled_classes(db, semester_id, section, batch, as_of_date)
+    subject_names = ctx.subject_map
 
-        # `conducted` may only cover classes held through the cutoff.
-        scheduled = _count_scheduled_classes(db, semester_id, section, batch, as_of_date)
+    for b in payload.baselines:
+        _validate_subject_from_ctx(ctx, b.subject_id)
+        max_scheduled = scheduled.get(b.subject_id, 0)
+        if b.conducted > max_scheduled:
+            name = subject_names.get(b.subject_id, b.subject_id)
+            raise HTTPException(
+                status_code=400,
+                detail=f"conducted ({b.conducted}) exceeds scheduled ({max_scheduled}) for {name}",
+            )
 
-        # Fetch subject names for error messages
-        try:
-            subject_names = {
-                s["id"]: s["name"]
-                for s in db.table("subjects").select("id, name").eq("semester_id", semester_id).execute().data or []
-            }
-        except Exception:
-            subject_names = {}
-
-        for b in payload.baselines:
-            max_scheduled = scheduled.get(b.subject_id, 0)
-            if b.conducted > max_scheduled:
-                name = subject_names.get(b.subject_id, b.subject_id)
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"conducted ({b.conducted}) exceeds scheduled ({max_scheduled}) for {name}",
-                )
-
-            # A baseline covers attendance through as_of_date INCLUSIVELY.
-            # Re-submitting with a later cutoff would silently exclude any
-            # records already logged in between (count_records_after_cutoffs
-            # drops record.date <= cutoff). Refuse instead of losing them.
-            records = (
-                db.table("attendance_records")
-                .select("id, date")
-                .eq("user_id", user_id)
-                .eq("subject_id", b.subject_id)
-                .execute()
-            ).data or []
-            covered = [
-                r for r in records
-                if (d := _parse_iso_date(r.get("date"))) is not None and d <= as_of_date
-            ]
-            if covered:
-                name = subject_names.get(b.subject_id, b.subject_id)
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"{name} has {len(covered)} attendance record(s) on or before "
-                        f"{as_of_date.isoformat()}. Delete or adjust them before moving "
-                        "the baseline cutoff forward — they would otherwise stop counting."
-                    ),
-                )
+        # A baseline covers attendance through as_of_date INCLUSIVELY.
+        # Re-submitting with a later cutoff would silently exclude any
+        # records already logged in between (count_records_after_cutoffs
+        # drops record.date <= cutoff). Refuse instead of losing them.
+        records = (
+            db.table("attendance_records")
+            .select("id, date")
+            .eq("user_id", user_id)
+            .eq("subject_id", b.subject_id)
+            .execute()
+        ).data or []
+        covered = [
+            r for r in records
+            if (d := _parse_iso_date(r.get("date"))) is not None and d <= as_of_date
+        ]
+        if covered:
+            name = subject_names.get(b.subject_id, b.subject_id)
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{name} has {len(covered)} attendance record(s) on or before "
+                    f"{as_of_date.isoformat()}. Delete or adjust them before moving "
+                    "the baseline cutoff forward — they would otherwise stop counting."
+                ),
+            )
 
     rows = []
     for b in payload.baselines:
@@ -324,7 +322,8 @@ def get_baselines(
 ):
     result = (
         db.table("attendance_baselines")
-        .select("*, subjects(name, is_lab)")
+        .select("id, user_id, subject_id, conducted, present, as_of_date, "
+                "created_at, updated_at, subjects(name, is_lab)")
         .eq("user_id", user_id)
         .execute()
     )
@@ -422,7 +421,7 @@ def mark_record(
             # from the caller's point of view.
             result = (
                 db.table("attendance_records")
-                .select("*")
+                .select("id, user_id, subject_id, date, status, session_count, created_at")
                 .eq("user_id", user_id)
                 .eq("subject_id", record.subject_id)
                 .eq("date", record.date.isoformat())
@@ -609,7 +608,11 @@ def get_records(
     db: Client = Depends(get_user_db),
     subject_id: str | None = None,
 ):
-    query = db.table("attendance_records").select("*").eq("user_id", user_id)
+    query = (
+        db.table("attendance_records")
+        .select("id, user_id, subject_id, date, status, session_count, created_at")
+        .eq("user_id", user_id)
+    )
     if subject_id:
         query = query.eq("subject_id", subject_id)
     result = query.order("date", desc=True).execute()
