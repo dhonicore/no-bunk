@@ -504,7 +504,14 @@ def test_fetch_state_reads_public_grants_from_table_privileges(monkeypatch):
     # All grantees must be fetched, otherwise inherited custom-role grants
     # would be invisible to the inheritance check.
     assert "UPPER(grantee) IN" not in table_sql
-    assert "information_schema.column_privileges" in " ".join(statements)
+    # Column findings must come from explicit per-column ACLs only. The old
+    # information_schema.column_privileges view also reported privileges
+    # implied by table-level grants, falsely flagging the RLS-scoped writes
+    # the API needs. pg_attribute.attacl is non-null only for explicit grants.
+    joined = " ".join(statements)
+    assert "information_schema.column_privileges" not in joined
+    assert "pg_attribute" in joined and "attacl" in joined
+    assert "aclexplode(a.attacl)" in joined
 
 
 # ── Catalog dimensions beyond the original verifier (H3) ──────────────
@@ -604,7 +611,9 @@ def test_function_execute_query_is_keyed_by_function_oid(monkeypatch):
     from scripts.verify_rls_policies import fetch_state
 
     fetch_state("postgresql://unused")
-    function_sql = next(sql for sql in statements if "aclexplode(" in sql)
+    # Several queries now use aclexplode (column ACLs, schema/sequence ACLs),
+    # so select the function query by its distinctive pg_proc marker.
+    function_sql = next(sql for sql in statements if "GROUP BY p.oid" in sql)
     assert "acldefault('f', p.proowner)" in function_sql
     assert "routine_privileges" not in function_sql
     assert "GROUP BY p.oid" in function_sql
@@ -751,7 +760,19 @@ def test_bounds_constraint_with_wrong_definition_fails():
         policies, grants, rls, functions=functions, columns=columns,
         constraints=constraints, triggers=triggers, role_attributes=roles, require_final_state=True,
     )
-    assert any("does not contain 'between 1 and 4'" in p for p in problems)
+    assert any("does not enforce session_count between 1 and 4" in p for p in problems)
+
+
+def test_normalized_bounds_constraint_is_accepted():
+    """PostgreSQL renders BETWEEN 1 AND 4 as >= 1 AND <= 4; accept both."""
+    policies, grants, rls = _clean_state()
+    columns, constraints, functions, triggers, roles = _clean_final_dimensions()
+    constraints[0]["definition"] = "CHECK (((session_count >= 1) AND (session_count <= 4))) NOT VALID"
+    problems = verify_state(
+        policies, grants, rls, functions=functions, columns=columns,
+        constraints=constraints, triggers=triggers, role_attributes=roles, require_final_state=True,
+    )
+    assert problems == []
 
 
 def test_missing_required_function_fails():

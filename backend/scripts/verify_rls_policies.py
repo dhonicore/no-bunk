@@ -12,6 +12,8 @@ and FAILS if any of these hold:
      table grant, TRUNCATE or column-level grant), or has no SELECT policy;
    * any application table grants a write/TRUNCATE/ALL privilege to PUBLIC,
      which role_table_grants cannot report and is read from table_privileges;
+     explicit column grants are read from pg_attribute.attacl so privileges
+     merely implied by a legitimate table-level grant are not misreported;
 
   * a user-owned table lacks an ownership-scoped policy, or any applicable
     policy is permissive / uses a tautology;
@@ -86,6 +88,9 @@ REQUIRED_CONSTRAINT = {
     "table": "attendance_records",
     "name": "attendance_records_session_count_bounds",
     "expected": ("session_count", "between 1 and 4"),
+    # pg_get_constraintdef() normalizes BETWEEN 1 AND 4 into >= 1 AND <= 4,
+    # so a correctly applied constraint must also be accepted in that form.
+    "normalized_expected": ("session_count", ">= 1", "<= 4"),
 }
 REQUIRED_FUNCTIONS = {
     "assert_subject_matches_user_semester",
@@ -538,12 +543,17 @@ def verify_state(
             )
         else:
             definition = str(constraint.get("definition") or "").lower()
-            for token in wanted["expected"]:
-                if token not in definition:
-                    problems.append(
-                        f"{wanted['table']}: constraint {wanted['name']} "
-                        f"does not contain {token!r}"
-                    )
+            # Accept PostgreSQL's normalized >= / <= rendering as equivalent
+            # to BETWEEN 1 AND 4; both enforce the same inclusive bounds.
+            tokensets = (wanted["expected"], wanted["normalized_expected"])
+            if not any(
+                all(token in definition for token in tokenset)
+                for tokenset in tokensets
+            ):
+                problems.append(
+                    f"{wanted['table']}: constraint {wanted['name']} "
+                    f"does not enforce session_count between 1 and 4"
+                )
 
     # 14. 012 SECURITY DEFINER functions must exist; hardening of those that
     # do exist is enforced by step 9 above. Gated on require_final_state so
@@ -637,10 +647,24 @@ def fetch_state(dsn: str) -> tuple[list[dict], list[dict], dict[str, bool],
                       'TRIGGER', 'ALL'
                   )
                 UNION ALL
-                SELECT table_name, column_name, grantee, privilege_type
-                FROM information_schema.column_privileges
-                WHERE table_schema = 'public'
-                  AND privilege_type IN ('INSERT', 'UPDATE', 'ALL')
+                -- Explicit column grants only. The information_schema view of
+                -- column privileges also reports privileges IMPLIED by a
+                -- table-level grant, which would flag the RLS-scoped
+                -- INSERT/UPDATE that the API requires. pg_attribute.attacl is
+                -- non-null only when a column ACL was granted directly;
+                -- aclexplode(NULL) yields no rows.
+                SELECT c.relname AS table_name, a.attname AS column_name,
+                       CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
+                            ELSE COALESCE(ar.rolname, 'PUBLIC') END AS grantee,
+                       acl.privilege_type
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_attribute a ON a.attrelid = c.oid
+                     AND a.attnum > 0 AND NOT a.attisdropped
+                LEFT JOIN LATERAL aclexplode(a.attacl) acl ON true
+                LEFT JOIN pg_roles ar ON ar.oid = acl.grantee
+                WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+                  AND acl.privilege_type IN ('INSERT', 'UPDATE', 'ALL')
                 ORDER BY table_name, grantee, privilege_type
                 """
             )
