@@ -17,8 +17,10 @@ _config_diag_logged = False
 def _log_supabase_config_once() -> None:
     """Temporary startup diagnostic: key METADATA only, never secrets.
 
-    Logs the project host, key prefix/length/fingerprint and whitespace
-    flags so we can establish exactly what the runtime received.
+    Logs the project host and non-reversible key metadata only: length, a
+    short fingerprint, whitespace flags, and whether the key looks
+    publishable. No part of the key value is ever logged, so a misconfigured
+    secret key cannot leak through this diagnostic.
     Runs once per process, immediately before the first create_client.
     """
     global _config_diag_logged
@@ -30,14 +32,14 @@ def _log_supabase_config_once() -> None:
         url = settings.supabase_url or ""
         key = settings.supabase_key or ""
         logger.warning(
-            "supabase config diag: host=%s url_ws=%s key_prefix=%s "
-            "key_len=%d key_fp=%s key_ws=%s",
+            "supabase config diag: host=%s url_ws=%s key_len=%d "
+            "key_fp=%s key_ws=%s looks_publishable=%s",
             urlsplit(url).hostname or "",
             url != url.strip(),
-            key[:15],
             len(key),
             sha256(key.encode()).hexdigest()[:12],
             key != key.strip(),
+            key.startswith("sb_publishable_"),
         )
     except Exception as e:
         logger.warning("supabase config diag failed: %s: %s", type(e).__name__, e)

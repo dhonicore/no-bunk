@@ -1,9 +1,15 @@
-fastapi==0.115.0
-uvicorn[standard]==0.30.0
-pydantic==2.9.0
-pydantic-settings==2.5.0
-python-dotenv==1.0.1
-supabase==2.16.0
-httpx==0.27.0
-PyJWT==2.13.0
-cryptography>=42.0.0
+# Pinned to the exact versions the test suite is validated against.
+# Security-relevant minimums: fastapi>=0.115.3 (CVE-2024-47874),
+# PyJWT>=2.15.0 (JWKS redirect, empty HMAC key and OKP x/y confusion advisories).
+fastapi==0.165.0
+starlette==1.10.0
+uvicorn[standard]==0.54.0
+pydantic==2.14.4
+pydantic-settings==2.16.3
+python-dotenv==1.2.4
+supabase==2.34.1
+httpx==0.28.1
+PyJWT==2.15.1
+cryptography==50.0.2
+# Optional at runtime, required for distributed rate limiting across workers.
+redis==7.4.1
