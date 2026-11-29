@@ -670,7 +670,7 @@ def fetch_state(dsn: str) -> tuple[list[dict], list[dict], dict[str, bool],
                        COALESCE(r.rolbypassrls, false) AS owner_bypassrls,
                        COALESCE(
                            array_agg(DISTINCT CASE
-                               WHEN acl.grantee_id = 0 THEN 'PUBLIC'
+                               WHEN acl.grantee = 0 THEN 'PUBLIC'
                                ELSE COALESCE(ar.rolname, 'PUBLIC') END)
                                FILTER (WHERE acl.privilege_type = 'EXECUTE'),
                            ARRAY[]::text[]
@@ -683,7 +683,7 @@ def fetch_state(dsn: str) -> tuple[list[dict], list[dict], dict[str, bool],
                 LEFT JOIN LATERAL aclexplode(
                     COALESCE(p.proacl, acldefault('f', p.proowner))
                 ) acl ON true
-                LEFT JOIN pg_roles ar ON ar.oid = acl.grantee_id
+                LEFT JOIN pg_roles ar ON ar.oid = acl.grantee
                 WHERE n.nspname = 'public'
                 GROUP BY p.oid, n.nspname, p.proname, p.prosecdef, p.prokind,
                          p.proconfig, p.proowner, r.rolbypassrls
@@ -717,14 +717,14 @@ def fetch_security_context(dsn: str) -> tuple[dict[str, set[str]], list[dict], l
             cur.execute(
                 """
                 SELECT n.nspname AS schema_name,
-                       CASE WHEN acl.grantee_id = 0 THEN 'PUBLIC'
+                       CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
                             ELSE COALESCE(ar.rolname, 'PUBLIC') END AS grantee,
                        acl.privilege_type
                 FROM pg_namespace n
                 LEFT JOIN LATERAL aclexplode(
                     COALESCE(n.nspacl, acldefault('n', n.nspowner))
                 ) acl ON true
-                LEFT JOIN pg_roles ar ON ar.oid = acl.grantee_id
+                LEFT JOIN pg_roles ar ON ar.oid = acl.grantee
                 WHERE n.nspname = 'public'
                 """
             )
@@ -733,7 +733,7 @@ def fetch_security_context(dsn: str) -> tuple[dict[str, set[str]], list[dict], l
             cur.execute(
                 """
                 SELECT c.relname AS sequence_name,
-                       CASE WHEN acl.grantee_id = 0 THEN 'PUBLIC'
+                       CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
                             ELSE COALESCE(ar.rolname, 'PUBLIC') END AS grantee,
                        acl.privilege_type
                 FROM pg_class c
@@ -741,7 +741,7 @@ def fetch_security_context(dsn: str) -> tuple[dict[str, set[str]], list[dict], l
                 LEFT JOIN LATERAL aclexplode(
                     COALESCE(c.relacl, acldefault('s', c.relowner))
                 ) acl ON true
-                LEFT JOIN pg_roles ar ON ar.oid = acl.grantee_id
+                LEFT JOIN pg_roles ar ON ar.oid = acl.grantee
                 WHERE n.nspname = 'public' AND c.relkind = 'S'
                 """
             )

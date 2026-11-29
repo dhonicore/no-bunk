@@ -134,6 +134,7 @@ export function Dashboard() {
   // request, this one outlives the PATCH: it also covers the confirming
   // dashboard refetch, which is the real end of the optimistic phase.
   const targetWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTargetRef = useRef<number | null>(null);
   const [soundOn] = useSoundEnabled();
 
   const dash = dashQuery.data;
@@ -173,6 +174,7 @@ export function Dashboard() {
   // different value than requested).
   useEffect(() => {
     if (pendingTarget !== null && dash?.planningTarget === pendingTarget) {
+      if (pendingTargetRef.current === pendingTarget) pendingTargetRef.current = null;
       setPendingTarget(null);
       if (targetWatchdogRef.current) {
         clearTimeout(targetWatchdogRef.current);
@@ -219,13 +221,14 @@ export function Dashboard() {
 
   const handleTargetChange = useCallback(
     async (target: number) => {
-      if (!dash || target === effectiveTarget || savingTarget) return;
+      if (!dash || target === (pendingTargetRef.current ?? effectiveTarget)) return;
       const previousTarget = user?.attendance_target ?? effectiveTarget;
       if (soundOn) primeAudio();
       // Every state write below that happens after an `await` is gated on
       // this id: a late-arriving older response must never clobber the
       // state belonging to a newer click.
       const reqId = ++targetReqIdRef.current;
+      pendingTargetRef.current = target;
       setPendingTarget(target);
       setSavingTarget(true);
       setTargetError(null);
@@ -238,6 +241,7 @@ export function Dashboard() {
       if (targetWatchdogRef.current) clearTimeout(targetWatchdogRef.current);
       const watchdog = setTimeout(() => {
         if (targetReqIdRef.current !== reqId) return;
+        if (pendingTargetRef.current === target) pendingTargetRef.current = null;
         setPendingTarget(null);
         setSavingTarget(false);
       }, 8000);
@@ -278,6 +282,7 @@ export function Dashboard() {
           targetWatchdogRef.current = null;
           setAttendanceTarget(previousTarget);
           setTargetError("Failed to save target. Please try again.");
+          if (pendingTargetRef.current === target) pendingTargetRef.current = null;
           setPendingTarget(null);
         }
       } finally {
@@ -286,7 +291,7 @@ export function Dashboard() {
         }
       }
     },
-    [dash, user?.attendance_target, effectiveTarget, savingTarget, soundOn, setAttendanceTarget, dashQuery, todayQuery, semesterQuery, upcomingQuery],
+    [dash, user?.attendance_target, effectiveTarget, soundOn, setAttendanceTarget, dashQuery, todayQuery, semesterQuery, upcomingQuery],
   );
 
   const handleRecord = useCallback(
@@ -528,16 +533,13 @@ export function Dashboard() {
                 <button
                   key={t}
                   onClick={() => handleTargetChange(t)}
-                  disabled={savingTarget}
                   aria-pressed={effectiveTarget === t}
                   className={cn(
                     "nb-pressable nb-focusable flex-1 py-2 text-[13px] font-semibold rounded-lg",
                     effectiveTarget === t
                       ? "bg-ink text-bg"
                       : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
-                    savingTarget && effectiveTarget !== t
-                      ? "opacity-50 pointer-events-none"
-                      : "",
+                    savingTarget && effectiveTarget !== t ? "opacity-50" : "",
                   )}
                 >
                   {t}%

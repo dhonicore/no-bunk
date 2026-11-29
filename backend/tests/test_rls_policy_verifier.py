@@ -10,6 +10,7 @@ from scripts.verify_rls_policies import (
     SHARED_TABLES,
     USER_TABLES,
     fetch_final_state,
+    fetch_security_context,
     fetch_state,
     verify_state,
 )
@@ -868,3 +869,41 @@ def test_fetch_final_state_queries_are_select_only(monkeypatch):
     assert "pg_get_constraintdef" in joined
     assert "pg_get_triggerdef" in joined
     assert "rolbypassrls" in joined
+
+
+def test_catalog_queries_use_supported_acl_grantee_column(monkeypatch):
+    statements = []
+
+    class _Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql):
+            statements.append(sql)
+
+        def fetchall(self):
+            return []
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def cursor(self, row_factory=None):
+            return _Cursor()
+
+    import psycopg
+
+    monkeypatch.setattr(psycopg, "connect", lambda dsn, **kwargs: _Conn())
+    assert fetch_state("postgresql://unused") == ([], [], {}, {}, [])
+    assert fetch_security_context("postgresql://unused") == ({}, [], [])
+    assert statements
+    assert all(sql.lstrip().upper().startswith("SELECT") for sql in statements)
+    joined = " ".join(statements)
+    assert "acl.grantee_id" not in joined
+    assert "acl.grantee" in joined
