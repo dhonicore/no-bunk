@@ -9,7 +9,7 @@ def get_events(semester_id: str):
     db = get_db()
     result = (
         db.table("events")
-        .select("*")
+        .select("id, semester_id, title, date, category, notes")
         .eq("semester_id", semester_id)
         .order("date")
         .execute()

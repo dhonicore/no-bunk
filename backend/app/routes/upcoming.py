@@ -35,15 +35,22 @@ def get_upcoming(semester_id: str):
             event_date = date.fromisoformat(event_date)
         if event_date < today:
             continue
-        item_type = "exam" if e["category"] in ("iat", "exam") else "event"
+        # exhibition suppresses classes just like IAT/exam; label it as such.
+        item_type = "exam" if e["category"] in ("iat", "exam", "exhibition") else "event"
         item = {
             "date": e["date"],
             "title": e["title"],
             "type": item_type,
         }
         if e.get("notes") and "End date:" in e["notes"]:
-            end_date_str = e["notes"].split("End date:")[1].strip()
-            item["end_date"] = end_date_str
+            # Match the schedule engine's parsing exactly: only the first
+            # whitespace-delimited token after "End date:" is a date.
+            try:
+                end_date_str = e["notes"].split("End date:")[1].strip().split()[0]
+            except (IndexError, AttributeError):
+                end_date_str = ""
+            if end_date_str:
+                item["end_date"] = end_date_str
         items.append(item)
 
     for h in holidays_result.data:

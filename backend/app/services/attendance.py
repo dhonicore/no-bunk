@@ -38,10 +38,11 @@ def percentage(attended: int, total: int) -> float:
 
 def status(percentage_val: float, target: float) -> str:
     """
-    Determine attendance status.
-    - safe:      >= target + 10
-    - borderline: >= target
-    - danger:    < target
+    Determine attendance status from a DISPLAY percentage (1 decimal).
+
+    Prefer ``status_from_fraction`` for eligibility decisions: comparing a
+    rounded percentage can classify a student below the target as
+    borderline (e.g. 96/113 = 84.96% displays as 85.0%).
     """
     if percentage_val >= target + 10:
         return "safe"
@@ -49,6 +50,18 @@ def status(percentage_val: float, target: float) -> str:
         return "borderline"
     else:
         return "danger"
+
+
+def status_from_fraction(present: int, conducted: int, target_pct: float) -> str:
+    """Exact eligibility status. Display rounding must never affect danger."""
+    if conducted <= 0:
+        return "safe"
+    exact = Fraction(present, conducted)
+    if exact >= target_fraction(target_pct + 10):
+        return "safe"
+    if exact >= target_fraction(target_pct):
+        return "borderline"
+    return "danger"
 
 
 def safe_bunks(attended: int, total: int, target_pct: float) -> int:
@@ -155,7 +168,8 @@ def subject_attendance(
     # must not count toward danger_count or render as in-danger.
     # can_bunk/needs are already 0 here ("nothing to do"), consistent
     # with the non-alarming status.
-    st = "safe" if total_conducted == 0 else status(pct, target_pct)
+    # Eligibility uses exact arithmetic; `pct` is display-only.
+    st = status_from_fraction(total_present, total_conducted, target_pct)
     can_bunk = safe_bunks(total_present, total_conducted, plan)
     needs = recovery_needed(total_present, total_conducted, plan)
 

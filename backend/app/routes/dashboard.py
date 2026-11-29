@@ -1,5 +1,3 @@
-from concurrent.futures import ThreadPoolExecutor
-
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
@@ -12,6 +10,7 @@ from app.services.attendance import (
 from app.services.semester import (
     baseline_cutoffs,
     count_records_after_cutoffs,
+    get_executor,
     load_semester_context,
 )
 from app.services.target import resolve_floor_and_goal
@@ -81,7 +80,7 @@ def get_dashboard(
         try:
             return (
                 db.table("attendance_records")
-                .select("subject_id, status, date")
+                .select("subject_id, status, date, session_count")
                 .eq("user_id", user_id)
                 .execute()
             ).data
@@ -110,14 +109,15 @@ def get_dashboard(
             "subjects": [],
         }
 
-    # Phase + baselines + records in parallel (3 independent queries).
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        phase_future = pool.submit(_fetch_phase)
-        baselines_future = pool.submit(_fetch_baselines)
-        records_future = pool.submit(_fetch_records)
-        phase = phase_future.result()
-        baselines_result = baselines_future.result()
-        records_result = records_future.result()
+    # Phase + baselines + records in parallel (3 independent queries),
+    # using the process-wide shared pool — never shut down per request.
+    pool = get_executor()
+    phase_future = pool.submit(_fetch_phase)
+    baselines_future = pool.submit(_fetch_baselines)
+    records_future = pool.submit(_fetch_records)
+    phase = phase_future.result()
+    baselines_result = baselines_future.result()
+    records_result = records_future.result()
 
     # Two targets, two roles:
     #   status_target   = floor (phase target) → eligibility (status/danger)

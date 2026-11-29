@@ -316,20 +316,85 @@ def test_legacy_null_as_of_without_timestamps_fails_closed():
         assert "backfill" in e.detail
 
 
-def test_overlap_check_fails_open_on_db_error():
+def test_overlap_check_fails_closed_on_db_error():
+    """If coverage cannot be checked, the write must be rejected (503)."""
     from app.routes.attendance import _check_baseline_overlap
 
     class _BrokenDB:
         def table(self, name):
             raise RuntimeError("boom")
 
-    _check_baseline_overlap(_BrokenDB(), USER_ID, SUBJ_MATH, date(2026, 9, 16))  # must not raise
+    try:
+        _check_baseline_overlap(_BrokenDB(), USER_ID, SUBJ_MATH, date(2026, 9, 16))
+        raise AssertionError("DB failure must not allow an unchecked insert")
+    except HTTPException as e:
+        assert e.status_code == 503
+        assert "temporarily unavailable" in e.detail
+        assert "boom" not in e.detail  # internals are not echoed to clients
 
 
 def test_no_baseline_row_means_no_restriction():
     from app.routes.attendance import _check_baseline_overlap
 
     _check_baseline_overlap(_FakeDB({"attendance_baselines": []}), USER_ID, SUBJ_MATH, date(2026, 9, 8))
+
+
+def test_record_post_rejected_when_baseline_lookup_fails():
+    """A DB failure during validation must not insert an unchecked record."""
+    class _BaselineFailureDB(_FakeDB):
+        def table(self, name):
+            if name == "attendance_baselines":
+                raise RuntimeError("boom")
+            return super().table(name)
+
+    invalidate_semester_cache()
+    fake_db = _BaselineFailureDB(_week1_store())
+    try:
+        client = _client(USER_ID, fake_db)
+        with patch("app.routes.attendance.today_local", return_value=date(2026, 9, 15)):
+            resp = client.post(
+                "/api/attendance/record",
+                json={"subject_id": SUBJ_MATH, "date": "2026-09-15", "status": "present"},
+            )
+        assert resp.status_code == 503, resp.text
+        assert "temporarily unavailable" in resp.json()["detail"]
+        assert fake_db.store["attendance_records"] == []
+    finally:
+        _release_client()
+
+
+def test_covered_record_rejected_and_valid_record_is_upserted():
+    """Covered dates 400; a valid date inserts once and a repeat is an upsert."""
+    invalidate_semester_cache()
+    store = _week1_store()
+    store["attendance_baselines"] = [{
+        "id": "bl-1", "user_id": USER_ID, "subject_id": SUBJ_MATH,
+        "as_of_date": "2026-09-12", "created_at": "2026-09-14T17:40:32+00:00",
+        "conducted": 3, "present": 3,
+    }]
+    fake_db = _FakeDB(store)
+    try:
+        client = _client(USER_ID, fake_db)
+        with patch("app.routes.attendance.today_local", return_value=date(2026, 9, 15)):
+            covered = client.post(
+                "/api/attendance/record",
+                json={"subject_id": SUBJ_MATH, "date": "2026-09-12", "status": "present"},
+            )
+            valid = client.post(
+                "/api/attendance/record",
+                json={"subject_id": SUBJ_MATH, "date": "2026-09-15", "status": "present"},
+            )
+            repeat = client.post(
+                "/api/attendance/record",
+                json={"subject_id": SUBJ_MATH, "date": "2026-09-15", "status": "absent"},
+            )
+        assert covered.status_code == 400
+        assert valid.status_code == 200, valid.text
+        assert repeat.status_code == 200, repeat.text
+        assert len(fake_db.store["attendance_records"]) == 1
+        assert fake_db.store["attendance_records"][0]["status"] == "absent"
+    finally:
+        _release_client()
 
 
 # ═══════════════════════════════════════════════════════════════

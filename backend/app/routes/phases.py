@@ -9,7 +9,7 @@ def get_phases(semester_id: str):
     db = get_db()
     result = (
         db.table("phases")
-        .select("*")
+        .select("id, semester_id, name, start_date, end_date, target_pct, is_active")
         .eq("semester_id", semester_id)
         .order("start_date")
         .execute()

@@ -21,7 +21,7 @@ class AttendanceBaseline(BaseModel):
 
 
 class AttendanceBaselineCreate(BaseModel):
-    subject_id: str
+    subject_id: str = Field(min_length=1, max_length=64)
     conducted: int = Field(default=0, ge=0)
     present: int = Field(default=0, ge=0)
 
@@ -35,7 +35,7 @@ class AttendanceBaselineCreate(BaseModel):
 
 
 class AttendanceBaselineBulk(BaseModel):
-    baselines: list[AttendanceBaselineCreate]
+    baselines: list[AttendanceBaselineCreate] = Field(max_length=100)
 
 
 class AttendanceRecord(BaseModel):
@@ -48,7 +48,7 @@ class AttendanceRecord(BaseModel):
 
 
 class AttendanceRecordCreate(BaseModel):
-    subject_id: str
+    subject_id: str = Field(min_length=1, max_length=64)
     date: date
     status: AttendanceStatus
 
@@ -63,7 +63,7 @@ class AttendanceRecordCreate(BaseModel):
 
 
 class AttendanceRecordBulk(BaseModel):
-    records: list[AttendanceRecordCreate]
+    records: list[AttendanceRecordCreate] = Field(max_length=100)
 
 
 class SubjectAttendanceStats(BaseModel):

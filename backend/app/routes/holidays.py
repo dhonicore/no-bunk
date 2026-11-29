@@ -9,7 +9,7 @@ def get_holidays(semester_id: str):
     db = get_db()
     result = (
         db.table("holidays")
-        .select("*")
+        .select("id, semester_id, date, name")
         .eq("semester_id", semester_id)
         .order("date")
         .execute()

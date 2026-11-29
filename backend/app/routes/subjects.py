@@ -9,7 +9,7 @@ def get_subjects(semester_id: str):
     db = get_db()
     result = (
         db.table("subjects")
-        .select("*")
+        .select("id, semester_id, name, code, is_lab")
         .eq("semester_id", semester_id)
         .order("name")
         .execute()

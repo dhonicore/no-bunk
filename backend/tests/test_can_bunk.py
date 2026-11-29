@@ -222,6 +222,29 @@ def test_current_percentage_blends_baseline_and_future():
 
 
 # ═══════════════════════════════════════════════════════════════
+# EXACT-FRACTION STATUS (display rounding must not hide danger)
+# ═══════════════════════════════════════════════════════════════
+
+
+def test_below_target_is_danger_even_when_display_rounds_up():
+    """96/113 = 84.96% displays as 85.0%, but is still below the floor."""
+    from app.services.attendance import status_from_fraction, subject_attendance
+
+    assert status_from_fraction(96, 113, 85) == "danger"
+    stats = subject_attendance(0, 0, 113, 96, 85)
+    assert stats["percentage"] == 85.0  # display only
+    assert stats["status"] == "danger"
+    assert stats["needs"] == 1
+
+
+def test_exact_target_is_borderline_and_exact_safe_threshold():
+    from app.services.attendance import status_from_fraction
+
+    assert status_from_fraction(17, 20, 85) == "borderline"  # exactly 85%
+    assert status_from_fraction(19, 20, 85) == "safe"        # exactly 95%
+
+
+# ═══════════════════════════════════════════════════════════════
 # MAIN
 # ═══════════════════════════════════════════════════════════════
 

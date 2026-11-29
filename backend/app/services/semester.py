@@ -40,6 +40,46 @@ import httpx
 from app.services import attendance as engine
 
 
+# ── Process-wide shared thread pool ────────────────────────────
+# Every request used to build its own ThreadPoolExecutor (up to five per
+# forecast request). Under load that means unbounded thread/memory growth.
+# A single lazily-created, bounded pool is shared by all callers instead.
+# Max workers must stay >= the largest fan-out (5 parallel semester reads).
+_SHARED_MAX_WORKERS = 8
+
+_shared_executor: ThreadPoolExecutor | None = None
+_shared_executor_lock = _threading.Lock()
+
+
+def get_executor() -> ThreadPoolExecutor:
+    """Return the one shared, bounded executor (created on first use).
+
+    Callers submit work and wait on their own futures; they must NEVER
+    shut the pool down — it lives for the lifetime of the process.
+    """
+    global _shared_executor
+    if _shared_executor is None:
+        with _shared_executor_lock:
+            if _shared_executor is None:
+                _shared_executor = ThreadPoolExecutor(
+                    max_workers=_SHARED_MAX_WORKERS,
+                    thread_name_prefix="nobunk-db",
+                )
+    return _shared_executor
+
+
+def reset_executor_for_tests() -> None:
+    """Tear down the shared executor so tests start from a clean slate.
+
+    Test-only helper; production code never calls this.
+    """
+    global _shared_executor
+    with _shared_executor_lock:
+        executor, _shared_executor = _shared_executor, None
+    if executor is not None:
+        executor.shutdown(wait=True)
+
+
 # Institution timezone (CMRIT, Asia/Kolkata). A baseline's creation DAY is the
 # calendar day the student experienced, not the UTC day the row happened to
 # land in — used only when deriving a legacy (NULL as_of_date) coverage bound.
@@ -417,16 +457,16 @@ def _load_semester_context_from_db(db, semester_id: str) -> SemesterContext:
         return _read("subjects", "id, name, is_lab")
 
     results = {}
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        futures = {
-            pool.submit(_fetch_entries): "entries",
-            pool.submit(_fetch_holidays): "holidays",
-            pool.submit(_fetch_overrides): "overrides",
-            pool.submit(_fetch_events): "events",
-            pool.submit(_fetch_subjects): "subjects",
-        }
-        for future in as_completed(futures):
-            results[futures[future]] = future.result()
+    pool = get_executor()
+    futures = {
+        pool.submit(_fetch_entries): "entries",
+        pool.submit(_fetch_holidays): "holidays",
+        pool.submit(_fetch_overrides): "overrides",
+        pool.submit(_fetch_events): "events",
+        pool.submit(_fetch_subjects): "subjects",
+    }
+    for future in as_completed(futures):
+        results[futures[future]] = future.result()
 
     entries = results["entries"]
     holidays = results["holidays"]
@@ -486,7 +526,7 @@ def load_attendance_totals(db, user_id: str, subject_ids: list) -> dict:
         try:
             return (
                 db.table("attendance_records")
-                .select("subject_id, status, date")
+                .select("subject_id, status, date, session_count")
                 .eq("user_id", user_id)
                 .execute()
                 .data
@@ -495,11 +535,11 @@ def load_attendance_totals(db, user_id: str, subject_ids: list) -> dict:
         except Exception:
             return []
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        baselines_future = pool.submit(_fetch_baselines)
-        records_future = pool.submit(_fetch_records)
-        baselines = baselines_future.result()
-        records = records_future.result()
+    pool = get_executor()
+    baselines_future = pool.submit(_fetch_baselines)
+    records_future = pool.submit(_fetch_records)
+    baselines = baselines_future.result()
+    records = records_future.result()
 
     return compose_totals(subject_ids, baselines, records)
 
@@ -563,7 +603,7 @@ def load_attendance_totals_and_today_status(
         try:
             return (
                 db.table("attendance_records")
-                .select("subject_id, status, date")
+                .select("subject_id, status, date, session_count")
                 .eq("user_id", user_id)
                 .execute()
                 .data
@@ -572,11 +612,11 @@ def load_attendance_totals_and_today_status(
         except Exception:
             return []
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        baselines_future = pool.submit(_fetch_baselines)
-        records_future = pool.submit(_fetch_records)
-        baselines = baselines_future.result()
-        records = records_future.result()
+    pool = get_executor()
+    baselines_future = pool.submit(_fetch_baselines)
+    records_future = pool.submit(_fetch_records)
+    baselines = baselines_future.result()
+    records = records_future.result()
 
     totals = compose_totals(subject_ids, baselines, records)
 
