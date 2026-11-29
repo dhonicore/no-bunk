@@ -43,6 +43,7 @@ Apply in order, once, on a fresh project:
 ## Security checks
 
 ```bash
+pip install -r requirements-dev.txt                   # runtime deps + pytest; CI uses this file
 python scripts/scan_secrets.py                       # tracked/untracked/staged files, gitignored .env/key files, and full git history; never prints secret values
 python scripts/check_migrations.py                   # authoritative migration order, guards, transactions and final-state re-assertion
 SUPABASE_DB_URL=... python scripts/verify_rls_policies.py   # inspects live pg_policies

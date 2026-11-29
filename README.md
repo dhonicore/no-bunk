@@ -102,6 +102,8 @@ Full production/environment checklists are in `backend/docs/DEPLOYMENT_CONFIG.md
 
 ## Tests and checks
 
+Backend tests need `pip install -r backend/requirements-dev.txt` (runtime dependencies plus pytest). Frontend tests use local placeholder Supabase values and never contact a real project.
+
 ```bash
 cd backend && python3 -m pytest -q
 cd backend && python3 scripts/check_migrations.py
