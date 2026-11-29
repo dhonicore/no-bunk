@@ -4,7 +4,7 @@ FastAPI service for the [NoBunk](../README.md) app. See the root README for prod
 
 ## Setup
 
-Python 3.14 (see `.python-version`).
+CI and local runs use Python 3.14. `.python-version` remains at 3.12.10 until Render's runtime is confirmed; the pinned dependencies allow both versions.
 
 ```bash
 python -m venv .venv

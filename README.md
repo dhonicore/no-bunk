@@ -33,7 +33,7 @@ Known limitation: two same-day sessions of the same subject collapse into one `(
 | Database | Supabase Postgres with row-level security |
 | Web | React 19, TypeScript, Vite 8, Tailwind CSS 4, React Router 7, Vitest + Testing Library, Oxlint |
 | Hosting | Backend on Render, frontend on Vercel |
-| CI | GitHub Actions (` .github/workflows/security.yml`) — secret scan, backend tests, migration check, RLS preflight, frontend test/lint/build |
+| CI | GitHub Actions (`.github/workflows/security.yml`) — secret scan, backend tests, migration check, RLS preflight, frontend test/lint/build |
 
 ## Architecture
 
@@ -76,6 +76,8 @@ npm run dev                     # http://localhost:5173, proxies /api to :8000
 ```
 
 The dev server binds to loopback by default; `VITE_DEV_HOST` / `VITE_DEV_ALLOWED_HOSTS` opt in to LAN exposure.
+
+CI and local verification use Python 3.14. `backend/.python-version` is kept at 3.12.10 until Render's runtime is confirmed; no deployment setting has been changed by that pin.
 
 ## Configuration
 
