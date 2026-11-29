@@ -43,22 +43,23 @@ header to escape its bucket.
 path/query. If `CORS_ORIGINS` is unset the app allows only localhost
 development ports, so browser calls from a deployed frontend will fail.
 
-**The actual deployed frontend origin is not recorded in this repository.**
-`https://app.nobunk.com` / `https://www.nobunk.com` appear only as
-documentation examples; `https://nobunk-v2.onrender.com` is the backend URL.
-Confirm the real origin from the hosting dashboard before setting
-`CORS_ORIGINS`.
+**The deployed frontend origin is `https://nobunk.vercel.app`** (Vercel
+project `frontend`, root directory `frontend`, production branch `main`).
+`https://app.nobunk.com` / `https://www.nobunk.com` are only documentation
+examples; `https://nobunk-v2.onrender.com` is the backend URL. The old
+Vercel project `nobunk` is a legacy static deployment from
+`attendease-frontend` and is not the production frontend.
 
-Verify after deploy (replace the origin with the real one):
+Verify after deploy:
 
 ```bash
 curl -i -X OPTIONS https://nobunk-v2.onrender.com/api/health \
-  -H 'Origin: https://app.nobunk.com' \
+  -H 'Origin: https://nobunk.vercel.app' \
   -H 'Access-Control-Request-Method: GET' \
   -H 'Access-Control-Request-Headers: authorization,content-type'
 ```
 
-Expect `Access-Control-Allow-Origin: https://app.nobunk.com`,
+Expect `Access-Control-Allow-Origin: https://nobunk.vercel.app`,
 `Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS` and
 `Access-Control-Allow-Headers: Authorization, Content-Type`.
 
