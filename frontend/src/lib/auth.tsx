@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { supabase } from "./supabase";
+import { clearAllCachedQueries, setCacheIdentity } from "./useCachedQuery";
 
 type AuthStatus = "loading" | "unauthenticated" | "authenticated";
 
@@ -69,15 +70,11 @@ async function fetchProfileWithToken(
   }
 
   if (res.status === 409) {
-    let detail =
-      "This login's email address is already registered to a different account.";
-    try {
-      const body = await res.json();
-      if (body?.detail) detail = String(body.detail);
-    } catch {
-      /* keep default */
-    }
-    throw new ConflictError(detail);
+    // Never render a backend-supplied detail string: keep the client-side
+    // message fixed so server internals cannot be surfaced through the UI.
+    throw new ConflictError(
+      "This login's email address is already registered to a different account.",
+    );
   }
 
   if (!res.ok) throw new Error(`Failed to fetch profile: ${res.status}`);
@@ -100,6 +97,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [conflict, setConflict] = useState<string | null>(null);
   const signingOut = useRef(false);
   const profileFetched = useRef(false);
+  const profileFetchInFlight = useRef(false);
+  const lastProfileUserId = useRef<string | null>(null);
+  // Guards against a slower, older profile request overwriting a newer one
+  // (e.g. rapid cross-tab identity changes).
+  const profileReqId = useRef(0);
 
   useEffect(() => {
     let initialised = false;
@@ -113,29 +115,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!initialised && event !== "INITIAL_SESSION") return;
       if (event === "INITIAL_SESSION") initialised = true;
 
-      // After the first successful profile fetch, skip any trailing
-      // SIGNED_IN from the init recovery (Supabase JS fires both
-      // INITIAL_SESSION and SIGNED_IN during bootstrap — we only need
-      // one /api/users/me call).  Reset on logout so explicit
-      // re-authentication still works.
-      if (event === "SIGNED_IN" && profileFetched.current) return;
+      const sessionUserId = session?.user?.id ?? null;
+      // Scope the API cache to the verified session identity on every auth
+      // event. setCacheIdentity clears the cache itself when the identity
+      // changes, so this also covers transitions that bypass onAuthStateChange.
+      setCacheIdentity(sessionUserId);
+      const previousUserId = lastProfileUserId.current;
+      // A different identity invalidates any de-duplication from the
+      // previous user (e.g. a cross-tab sign-in). On the very first event
+      // there is no previous identity, so leave in-flight initial requests
+      // alone.
+      if (sessionUserId && sessionUserId !== previousUserId) {
+        profileFetched.current = false;
+        profileFetchInFlight.current = false;
+        profileReqId.current += 1; // invalidate any in-flight older profile
+        lastProfileUserId.current = sessionUserId;
+        if (previousUserId) {
+          clearAllCachedQueries(); // never show the previous user's cached data
+        }
+      }
 
+      // Always update the token first — including on a late SIGNED_IN.
       currentAccessToken = session?.access_token ?? null;
 
       if (session?.user) {
+        // Supabase fires a trailing SIGNED_IN during bootstrap. Skip the
+        // duplicate request while the first one is running or already
+        // succeeded — but a FAILED bootstrap leaves the flag false so the
+        // trailing event can retry instead of trapping the user in a
+        // placeholder profile.
+        if (event === "SIGNED_IN" && (profileFetched.current || profileFetchInFlight.current)) {
+          return;
+        }
+        profileFetchInFlight.current = true;
+        const reqId = ++profileReqId.current;
         try {
-          // Mark this as fetched BEFORE awaiting: Supabase can fire a
-          // trailing SIGNED_IN while the request is still in flight, and
-          // that must not kick off a duplicate /api/users/me call.
-          profileFetched.current = true;
           const profile = await fetchProfileWithToken(
             session.user.id,
             session.access_token,
           );
+          if (reqId !== profileReqId.current) return;
+          profileFetched.current = true;
           setConflict(null);
           setUser(profile);
           setStatus("authenticated");
         } catch (err) {
+          if (reqId !== profileReqId.current) return;
           setConflict(
             err instanceof ConflictError ? err.message : null,
           );
@@ -149,8 +174,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             attendance_target: 85,
           });
           setStatus("authenticated");
+        } finally {
+          if (reqId === profileReqId.current) profileFetchInFlight.current = false;
         }
       } else {
+        profileFetched.current = false;
+        profileFetchInFlight.current = false;
+        profileReqId.current += 1;
+        lastProfileUserId.current = null;
+        clearAllCachedQueries();
         setUser(null);
         setConflict(null);
         setStatus("unauthenticated");
@@ -171,7 +203,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     signingOut.current = true;
     profileFetched.current = false;
-    await supabase.auth.signOut({ scope: "global" });
+    profileFetchInFlight.current = false;
+    profileReqId.current += 1;
+    lastProfileUserId.current = null;
+    clearAllCachedQueries();
+    setCacheIdentity(null);
+    try {
+      await supabase.auth.signOut({ scope: "global" });
+    } finally {
+      // Never leave the auth callback permanently disabled after a logout.
+      signingOut.current = false;
+    }
     currentAccessToken = null;
     setUser(null);
     setConflict(null);
@@ -187,12 +229,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       data: { session },
     } = await supabase.auth.getSession();
     if (session?.user) {
+      // A session refresh must not silently adopt a different identity.
+      if (lastProfileUserId.current && lastProfileUserId.current !== session.user.id) {
+        clearAllCachedQueries();
+      }
+      lastProfileUserId.current = session.user.id;
+      setCacheIdentity(session.user.id);
       currentAccessToken = session.access_token;
+      const reqId = ++profileReqId.current;
       const profile = await fetchProfileWithToken(
         session.user.id,
         session.access_token,
       );
-      setUser(profile);
+      if (reqId === profileReqId.current) setUser(profile);
     }
   }, []);
 

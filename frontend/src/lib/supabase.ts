@@ -9,4 +9,15 @@ if (!supabaseUrl || !supabaseAnonKey) {
   );
 }
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey);
+// PKCE exchanges an authorization code with a one-time verifier instead of
+// returning tokens in the URL fragment (implicit flow), so tokens never land
+// in browser history, referrer headers or logs. detectSessionInUrl lets the
+// OAuth callback consume the ?code= param; persistSession keeps the session
+// across reloads via localStorage.
+export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  auth: {
+    flowType: "pkce",
+    detectSessionInUrl: true,
+    persistSession: true,
+  },
+});

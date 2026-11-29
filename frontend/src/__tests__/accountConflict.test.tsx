@@ -78,11 +78,14 @@ describe('account conflict (HTTP 409)', () => {
     expect(screen.getByTestId('conflict')).toHaveTextContent('already registered');
   });
 
-  it('renders the AccountIssue screen with the backend message', async () => {
-    mockFetchMe(409, { detail: 'Merge required.' });
+  it('renders the AccountIssue screen without the raw backend detail', async () => {
+    mockFetchMe(409, { detail: 'Merge required. secret_internal_table' });
     renderWithAuth('/account-issue');
 
-    await waitFor(() => expect(screen.getByText('Merge required.')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByText(/already registered/)).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/Merge required|secret_internal_table/)).not.toBeInTheDocument();
     expect(screen.getByText('Account issue')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
   });

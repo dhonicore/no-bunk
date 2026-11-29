@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '../lib/auth';
 import { Dashboard } from '../components/dashboard/Dashboard';
@@ -674,5 +674,48 @@ describe('today undo marking', () => {
     await waitFor(() =>
       expect(vi.mocked(fetchDashboard).mock.calls.length).toBeGreaterThan(callsBefore),
     );
+  });
+
+  it('tracks in-flight marks per subject, not globally', async () => {
+    const mathClass = {
+      ...TODAY_FIXTURE.classes[0],
+      subject_id: 'math', subject_name: 'Math', start_time: '10:00',
+    };
+    vi.mocked(fetchDashboard).mockResolvedValue({
+      ...DASH_FIXTURE,
+      subjects: [
+        ...DASH_FIXTURE.subjects,
+        { ...DASH_FIXTURE.subjects[0], id: 'math', name: 'Math' },
+      ],
+    } as never);
+    vi.mocked(fetchTodayForecast).mockResolvedValue({
+      ...TODAY_FIXTURE,
+      classes: [TODAY_FIXTURE.classes[0], mathClass],
+    } as never);
+
+    const resolvers: Record<string, () => void> = {};
+    vi.mocked(recordAttendance).mockImplementation(
+      (subjectId: string) => new Promise<void>((resolve) => { resolvers[subjectId] = resolve; }),
+    );
+
+    renderWithAuth(<Dashboard />);
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    const presentButtons = screen.getAllByRole('button', { name: 'Present' });
+    expect(presentButtons).toHaveLength(2);
+    fireEvent.click(presentButtons[0]); // DDCO
+    fireEvent.click(presentButtons[1]); // Math
+
+    await waitFor(() => expect(Object.keys(resolvers)).toHaveLength(2));
+    await act(async () => { resolvers['ddco'](); });
+
+    // Math is still in flight; its card must keep the saving indicator and
+    // keep its buttons disabled (no duplicate submission possible).
+    expect(screen.getByText(/Saving…/)).toBeInTheDocument();
+    const disabled = screen.getAllByRole('button', { name: '...' });
+    expect(disabled).toHaveLength(2);
+    disabled.forEach((b) => expect(b).toBeDisabled());
+
+    await act(async () => { resolvers['math'](); });
+    await waitFor(() => expect(screen.queryByText(/Saving…/)).not.toBeInTheDocument());
   });
 });

@@ -25,10 +25,34 @@ import { getAccessToken } from "./auth";
 // In production, set VITE_API_BASE to the backend URL.
 const API_BASE = import.meta.env.VITE_API_BASE ?? (import.meta.env.PROD ? "https://nobunk-v2.onrender.com" : "");
 
+// Backend error bodies can contain internal details (DB errors, tracebacks,
+// hostnames). Never surface them in the UI or in logs — map the HTTP status to
+// fixed, generic copy instead. The status is kept so callers can branch on it.
+const STATUS_MESSAGES: Record<number, string> = {
+  400: "Please check your input and try again.",
+  401: "Your session has expired. Please sign in again.",
+  403: "You do not have permission to perform this action.",
+  404: "The requested information could not be found.",
+  409: "This change conflicts with existing data. Please refresh and try again.",
+  429: "Too many requests. Please wait a moment and try again.",
+  500: "Something went wrong on our end. Please try again later.",
+  502: "The service is temporarily unavailable. Please try again later.",
+  503: "The service is temporarily unavailable. Please try again later.",
+  504: "The request timed out. Please try again later.",
+};
+
+function genericMessage(status: number): string {
+  return (
+    STATUS_MESSAGES[status] ??
+    "The request could not be completed. Please try again."
+  );
+}
+
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, body: string) {
-    super(`API ${status}: ${body}`);
+  // `_body` is accepted for backwards compatibility but intentionally ignored.
+  constructor(status: number, _body?: string) {
+    super(`API ${status}: ${genericMessage(status)}`);
     this.name = "ApiError";
     this.status = status;
   }
@@ -45,8 +69,9 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
   if (!res.ok) {
-    const body = await res.text();
-    throw new ApiError(res.status, body);
+    // Deliberately do not read res.text(): raw backend bodies are untrusted
+    // and must never reach the UI or console.
+    throw new ApiError(res.status);
   }
   return res.json();
 }
@@ -227,16 +252,20 @@ export async function deleteAttendance(
 
 // ── Onboarding API ─────────────────────────────────────────
 
-export async function fetchScheduledCounts(
-  section?: string,
-  batch?: string
-): Promise<ScheduledCountsResponse> {
-  const params = new URLSearchParams();
-  if (section) params.set("section", section);
-  if (batch) params.set("batch", batch);
-  const qs = params.toString();
-  const url = `/api/onboarding/scheduled-counts${qs ? `?${qs}` : ""}`;
-  return apiFetch<ScheduledCountsResponse>(url);
+/** Persist the chosen cohort before counts/baselines are calculated. */
+export async function setCohort(
+  section: string,
+  batch: string | null
+): Promise<{ section: string; batch: string | null }> {
+  return apiFetch("/api/onboarding/cohort", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ section, batch }),
+  });
+}
+
+export async function fetchScheduledCounts(): Promise<ScheduledCountsResponse> {
+  return apiFetch<ScheduledCountsResponse>("/api/onboarding/scheduled-counts");
 }
 
 export async function patchUser(

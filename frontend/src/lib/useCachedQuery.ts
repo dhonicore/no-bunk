@@ -1,8 +1,19 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import {
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  useSyncExternalStore,
+} from "react";
 
 interface CacheEntry<T> {
   data: T;
   timestamp: number;
+}
+
+interface FetchResult<T> {
+  data: T;
+  generation: number;
 }
 
 const STALE_MS = 300_000; // 5 minutes — attendance changes infrequently
@@ -10,7 +21,51 @@ const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 1000;
 
 const cache = new Map<string, CacheEntry<unknown>>();
-const inflight = new Map<string, Promise<unknown>>();
+const inflight = new Map<string, Promise<FetchResult<unknown>>>();
+
+// Every cache key is scoped to the authenticated identity. Even if a caller
+// forgets to clear the cache on logout, user A's response can never be read
+// under user B's identity. "anonymous" is used before bootstrap / after logout.
+let cacheIdentity = "anonymous";
+
+export function setCacheIdentity(userId: string | null): void {
+  const next = userId || "anonymous";
+  if (next === cacheIdentity) return;
+  cacheIdentity = next;
+  clearAllCachedQueries();
+}
+
+function scoped(key: string): string {
+  return `${cacheIdentity}|${key}`;
+}
+
+// Monotonic per-key generation. A forced refetch bumps it so a stale
+// in-flight response can never overwrite newer data — in the shared cache
+// OR in a mounted hook's local state.
+const generation = new Map<string, number>();
+
+// Identity epoch: bumped whenever user-scoped caches are flushed (logout or a
+// identity change). Clearing module maps alone cannot reach mounted hooks that
+// already copied data into useState, so they subscribe to this epoch and reset
+// their local state when it changes.
+let identityEpoch = 0;
+const identityListeners = new Set<() => void>();
+
+function subscribeIdentity(listener: () => void): () => void {
+  identityListeners.add(listener);
+  return () => {
+    identityListeners.delete(listener);
+  };
+}
+
+function getIdentityEpoch(): number {
+  return identityEpoch;
+}
+
+function bumpIdentityEpoch(): void {
+  identityEpoch += 1;
+  for (const listener of identityListeners) listener();
+}
 
 function isFresh(key: string): boolean {
   const entry = cache.get(key);
@@ -18,33 +73,33 @@ function isFresh(key: string): boolean {
   return Date.now() - entry.timestamp < STALE_MS;
 }
 
-// Monotonic per-key generation. Bumping it on a forced refetch lets that
-// refetch ignore (and not be clobbered by) older in-flight responses.
-const generation = new Map<string, number>();
+function bumpGeneration(key: string): number {
+  const next = (generation.get(key) ?? 0) + 1;
+  generation.set(key, next);
+  return next;
+}
 
 async function fetchAndCache<T>(
   key: string,
   fetcher: () => Promise<T>,
   force = false,
-): Promise<T> {
-  const existing = inflight.get(key);
-  // An explicit refetch(force) must never reuse an in-flight promise: it
-  // may have been started BEFORE the write the refetch exists to observe,
-  // so resolving it would re-cache pre-write data as if it were fresh.
-  // Non-forced callers (mount, freshness miss) still dedupe.
-  if (existing && !force) return existing as Promise<T>;
+  writeToCache = true,
+): Promise<FetchResult<T>> {
+  const existing = inflight.get(key) as Promise<FetchResult<T>> | undefined;
+  // An explicit refetch(force) must never reuse an in-flight promise: it may
+  // have started BEFORE the write the refetch exists to observe.
+  if (existing && !force) return existing;
 
-  if (force) generation.set(key, (generation.get(key) ?? 0) + 1);
-  const gen = generation.get(key) ?? 0;
+  const gen = force ? bumpGeneration(key) : (generation.get(key) ?? 0);
 
-  const promise = fetcher().then((data) => {
+  const promise: Promise<FetchResult<T>> = fetcher().then((data) => {
     if (inflight.get(key) === promise) inflight.delete(key);
-    // Only the newest generation may write the cache — a late response
-    // from an older request must not overwrite fresher data.
-    if ((generation.get(key) ?? 0) === gen) {
+    // Only write into the identity that started the request.
+    if (writeToCache && (generation.get(key) ?? 0) === gen
+        && key.startsWith(`${cacheIdentity}|`)) {
       cache.set(key, { data, timestamp: Date.now() });
     }
-    return data;
+    return { data, generation: gen };
   }).catch((err) => {
     if (inflight.get(key) === promise) inflight.delete(key);
     throw err;
@@ -55,19 +110,39 @@ async function fetchAndCache<T>(
 }
 
 export function getCached<T>(key: string): T | undefined {
-  return cache.get(key)?.data as T | undefined;
+  return cache.get(scoped(key))?.data as T | undefined;
 }
 
 export function invalidateCache(key: string): void {
-  cache.delete(key);
+  const cacheKey = scoped(key);
+  cache.delete(cacheKey);
+  // Drop any pre-write request too: a non-forced mount after invalidation
+  // must not resurrect stale data as if it were fresh.
+  inflight.delete(cacheKey);
+  bumpGeneration(cacheKey);
 }
 
 export function invalidateCacheStartingWith(prefix: string): void {
-  for (const key of cache.keys()) {
-    if (key.startsWith(prefix)) {
+  const scopedPrefix = `${cacheIdentity}|${prefix}`;
+  for (const key of [...cache.keys(), ...inflight.keys()]) {
+    if (key.startsWith(scopedPrefix)) {
       cache.delete(key);
+      inflight.delete(key);
+      bumpGeneration(key);
     }
   }
+}
+
+/** Called on logout / identity change so user A's data never reaches user B. */
+export function clearAllCachedQueries(): void {
+  for (const key of [...cache.keys(), ...inflight.keys()]) {
+    cache.delete(key);
+    inflight.delete(key);
+    // Bump rather than clear: a response already in flight must stay guarded
+    // so it cannot repopulate the cache after the identity change.
+    bumpGeneration(key);
+  }
+  bumpIdentityEpoch(); // mounted hooks drop local state and refetch
 }
 
 export interface CachedQueryResult<T> {
@@ -82,28 +157,33 @@ export function useCachedQuery<T>(
   key: string,
   fetcher: () => Promise<T>,
 ): CachedQueryResult<T> {
-  const cached = cache.get(key) as CacheEntry<T> | undefined;
+  const epoch = useSyncExternalStore(subscribeIdentity, getIdentityEpoch);
+  const cacheKey = scoped(key);
+  const cached = cache.get(cacheKey) as CacheEntry<T> | undefined;
   const [data, setData] = useState<T | null>(cached?.data ?? null);
   const [loading, setLoading] = useState(!cached);
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
-  const keyRef = useRef(key);
+  const keyRef = useRef(cacheKey);
+  const prevKeyRef = useRef(cacheKey);
+  const prevEpochRef = useRef(epoch);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasDataRef = useRef(!!cached);
   const retryCountRef = useRef(0);
+  // Keep the effect keyed on the cache key, not on the fetcher's identity:
+  // callers often pass a fresh closure each render, which would otherwise
+  // re-run the effect (and refetch) on every render.
+  const fetcherRef = useRef(fetcher);
 
   const runFetch = useCallback(
-    (force: boolean, isRetry = false): Promise<void> => {
-      // Pin the key this request belongs to. If the hook has moved on to a
-      // different key by the time it settles, its result must be dropped.
-      const requestKey = key;
-      // A new request supersedes any retry still queued from an older one.
+    (force: boolean, isRetry = false, writeToCache = true): Promise<void> => {
+      const requestKey = cacheKey;
       if (retryTimerRef.current) {
         clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;
       }
-      if (!force && isFresh(key)) {
-        const entry = cache.get(key) as CacheEntry<T> | undefined;
+      if (!force && isFresh(cacheKey)) {
+        const entry = cache.get(cacheKey) as CacheEntry<T> | undefined;
         if (entry) {
           setData(entry.data);
           setLoading(false);
@@ -114,15 +194,28 @@ export function useCachedQuery<T>(
       if (!isRetry && !hasDataRef.current) setLoading(true);
       hasDataRef.current = true;
 
-      return fetchAndCache(key, fetcher, force)
+      const pending = fetchAndCache<T>(
+        cacheKey,
+        () => fetcherRef.current(),
+        force,
+        writeToCache,
+      );
+      // fetchAndCache bumps the generation synchronously for forced calls.
+      const requestGen = generation.get(cacheKey) ?? 0;
+      const isCurrent = () =>
+        mountedRef.current &&
+        requestKey === keyRef.current &&
+        (generation.get(cacheKey) ?? 0) === requestGen;
+
+      return pending
         .then((result) => {
-          if (!mountedRef.current || requestKey !== keyRef.current) return;
-          setData(result);
+          if (!isCurrent()) return;
+          setData(result.data);
           setError(null);
           retryCountRef.current = 0;
         })
         .catch((err) => {
-          if (!mountedRef.current || requestKey !== keyRef.current) return;
+          if (!isCurrent()) return;
           const attempt = retryCountRef.current + 1;
           if (attempt < MAX_RETRIES) {
             retryCountRef.current = attempt;
@@ -138,18 +231,41 @@ export function useCachedQuery<T>(
           retryCountRef.current = 0;
         })
         .finally(() => {
-          if (mountedRef.current && requestKey === keyRef.current) setLoading(false);
+          if (isCurrent()) setLoading(false);
         });
     },
-    [key, fetcher],
+    [cacheKey],
   );
 
   useEffect(() => {
+    fetcherRef.current = fetcher;
+  }, [fetcher]);
+
+  useEffect(() => {
     mountedRef.current = true;
-    // Sync before fetching so a response from the previous key is recognised
-    // as stale even if it resolves during this very effect.
-    keyRef.current = key;
-    runFetch(false);
+    const identityChanged = prevEpochRef.current !== epoch;
+    const keyChanged = prevKeyRef.current !== cacheKey;
+    // A key change or an identity change must not keep stale data/loading/
+    // retry state. On an identity change the shared cache was just flushed,
+    // so there is no entry to reuse — user A's data must never reach user B.
+    if (keyChanged || identityChanged) {
+      const entry = identityChanged
+        ? undefined
+        : (cache.get(cacheKey) as CacheEntry<T> | undefined);
+      setData(entry?.data ?? null);
+      setLoading(!entry);
+      setError(null);
+      hasDataRef.current = !!entry;
+      retryCountRef.current = 0;
+      prevKeyRef.current = cacheKey;
+      prevEpochRef.current = epoch;
+    }
+    // Sync before fetching so a response from the previous key/identity is
+    // recognised as stale even if it resolves during this very effect.
+    keyRef.current = cacheKey;
+    // An identity reset must not repopulate the cache that was just flushed —
+    // a reviewer of that cache (or a newly mounted hook) must see a clean slate.
+    runFetch(false, false, !identityChanged);
     return () => {
       mountedRef.current = false;
       if (retryTimerRef.current) {
@@ -157,7 +273,7 @@ export function useCachedQuery<T>(
         retryTimerRef.current = null;
       }
     };
-  }, [runFetch, key]);
+  }, [runFetch, cacheKey, epoch]);
 
   const refetch = useCallback((): Promise<void> => {
     retryCountRef.current = 0;
