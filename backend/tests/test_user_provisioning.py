@@ -18,12 +18,31 @@ Fixed behavior:
 """
 
 from types import SimpleNamespace
+
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core.auth import get_current_user_id
 from app.core.database import get_user_db
 from app.main import app
 from app.routes.users import _provision_defaults
+from tests.jwt_helpers import JWKSKeyServer
+
+
+@pytest.fixture
+def es256_env(monkeypatch):
+    """Real ES256/JWKS verification for tests that exercise auth end-to-end."""
+    from app.core.auth import reset_jwks_cache
+    from app.core.config import get_settings
+
+    reset_jwks_cache()
+    with JWKSKeyServer() as server:
+        monkeypatch.setenv("SUPABASE_URL", server.base_url)
+        monkeypatch.delenv("SUPABASE_JWT_SECRET", raising=False)
+        get_settings.cache_clear()
+        yield server
+    get_settings.cache_clear()
+    reset_jwks_cache()
 
 
 FRESH_USER = "33333333-3333-3333-3333-333333333333"
@@ -177,14 +196,13 @@ def test_patch_missing_user_creates():
         client = _client_for(FRESH_USER, fake_db)
         resp = client.patch(
             "/api/users/me",
-            json={"name": "New User", "section": "A", "batch": "A1"},
+            json={"name": "New User"},
             headers={"Authorization": "Bearer x"},
         )
         assert resp.status_code == 200, resp.text
         row = resp.json()["user"]
         assert row["id"] == FRESH_USER
         assert row["name"] == "New User"
-        assert row["batch"] == "A1"
         assert len(fake_db.store["users"]) == 1
         print("  OK  PATCH /me upserts a missing user")
     finally:
@@ -308,30 +326,18 @@ def test_unauthenticated_me_rejected():
     print("  OK  Unauthenticated GET /me still 401")
 
 
-def test_email_collision_mismatched_id_returns_409():
+def test_email_collision_mismatched_id_returns_409(es256_env):
     """Stale same-email row (different id) → 409, no duplicate, stale untouched.
 
     Mirrors production: dev-seed row (id=b0000000-...) holds the Google
-    email while the JWT sub is a fresh Supabase UUID. Under RLS the stale
-    row is invisible, so the unique constraint is the conflict signal.
+    email while the JWT sub is a fresh Supabase UUID. Since the old adoption
+    path is gone, the unique constraint is the conflict signal.
     """
-    import time
-    import jwt as pyjwt
-
-    # Real auth dependency (not overridden) so claims flow from a real JWT
-    import os
-    os.environ["SUPABASE_JWT_SECRET"] = "test-secret-32bytes-long-enough!!"
-    os.environ["SUPABASE_URL"] = "https://test.supabase.co"
     from app.core.config import get_settings
-    get_settings.cache_clear()
-    from app.core.auth import reset_jwks_cache
-    reset_jwks_cache()
 
     STALE_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
     NEW_SUB = "cccccccc-cccc-cccc-cccc-cccccccccccc"
     EMAIL = "dhoni@cmrit.ac.in"
-    # Owner-scoped fake: the stale row is INVISIBLE to the new sub (RLS 005),
-    # so adoption cannot run — the unique constraint fires instead.
     fake_db = _FakeDB(owner_id=NEW_SUB)
     fake_db.store["users"] = [{
         "id": STALE_ID, "email": EMAIL, "name": "Stale Seed",
@@ -340,17 +346,8 @@ def test_email_collision_mismatched_id_returns_409():
     }]
     try:
         app.dependency_overrides[get_user_db] = lambda: fake_db
-        token = pyjwt.encode(
-            {
-                "sub": NEW_SUB,
-                "email": EMAIL,
-                "user_metadata": {"name": "Dhoni"},
-                "iss": "https://test.supabase.co/auth/v1",
-                "aud": "authenticated",
-                "exp": int(time.time()) + 3600,
-            },
-            "test-secret-32bytes-long-enough!!",
-            algorithm="HS256",
+        token = es256_env.token(
+            NEW_SUB, email=EMAIL, user_metadata={"name": "Dhoni"}
         )
         client = TestClient(app)
         resp = client.get("/api/users/me", headers={"Authorization": f"Bearer {token}"})
@@ -386,7 +383,7 @@ def test_is_email_conflict_detection():
 
 
 # ═══════════════════════════════════════════════════════════════
-# VISIBLE-STALE ADOPTION (lax RLS: caller can see the stale row)
+# NO AUTOMATIC ACCOUNT ADOPTION (cross-user takeover regression)
 # ═══════════════════════════════════════════════════════════════
 
 ADOPT_STALE_ID = "dddddddd-dddd-dddd-dddd-dddddddddddd"
@@ -395,7 +392,7 @@ ADOPT_EMAIL = "adoptee@example.com"
 
 
 def _seed_adoptable_store():
-    """Stale onboarded row + 2 baselines + 1 record, all visible (no owner scoping)."""
+    """Another identity's row + attendance, visible even under lax RLS."""
     fake_db = _FakeDB()
     _seed_semester(fake_db.store)
     fake_db.store["users"] = [{
@@ -413,124 +410,52 @@ def _seed_adoptable_store():
     return fake_db
 
 
-def test_adoption_merges_visible_stale_row():
-    """Visible same-email row → merged into canonical sub identity, data preserved."""
-    from app.routes.users import ensure_user_exists
-
-    fake_db = _seed_adoptable_store()
-    claims = {"email": ADOPT_EMAIL, "user_metadata": {"name": "New Name"}}
-    row = ensure_user_exists(fake_db, ADOPT_NEW_SUB, claims)
-
-    # Canonical row: fresh sub, same email, stale profile inherited
-    assert row["id"] == ADOPT_NEW_SUB
-    assert row["email"] == ADOPT_EMAIL
-    assert row["onboarded"] is True
-    assert row["batch"] == "A3"
-    assert row["attendance_target"] == 80
-    assert row["semester_id"] == SEMESTER_ID
-    assert row["name"] == "New Name"  # fresh JWT claim wins for name
-
-    # Exactly one user row left; stale gone
+def _assert_other_user_untouched(fake_db):
     assert len(fake_db.store["users"]) == 1
-    assert fake_db.store["users"][0]["id"] == ADOPT_NEW_SUB
-
-    # All children re-pointed with values intact, none deleted
-    for bl in fake_db.store["attendance_baselines"]:
-        assert bl["user_id"] == ADOPT_NEW_SUB
+    stale = fake_db.store["users"][0]
+    assert stale["id"] == ADOPT_STALE_ID
+    assert stale["email"] == ADOPT_EMAIL
+    assert stale["onboarded"] is True
+    assert stale["batch"] == "A3"
+    assert all(b["user_id"] == ADOPT_STALE_ID for b in fake_db.store["attendance_baselines"])
+    assert all(r["user_id"] == ADOPT_STALE_ID for r in fake_db.store["attendance_records"])
     assert {(b["subject_id"], b["conducted"], b["present"]) for b in fake_db.store["attendance_baselines"]} == {
         ("s1", 10, 8), ("s2", 5, 5),
     }
-    assert len(fake_db.store["attendance_records"]) == 1
-    assert fake_db.store["attendance_records"][0]["user_id"] == ADOPT_NEW_SUB
-    assert fake_db.store["attendance_records"][0]["status"] == "present"
-    print("  OK  Visible stale row adopted: profile inherited, children moved, no loss")
 
 
-def test_adoption_redirect_uses_canonical_onboarded_state():
-    """Adopted onboarded user resolves to onboarded=true → dashboard redirect."""
-    from app.routes.users import ensure_user_exists
-
-    fake_db = _seed_adoptable_store()
-    row = ensure_user_exists(fake_db, ADOPT_NEW_SUB, {"email": ADOPT_EMAIL})
-    assert row["onboarded"] is True
-    # Second login hits the canonical row directly (existing-user path)
-    again = ensure_user_exists(fake_db, ADOPT_NEW_SUB, {"email": ADOPT_EMAIL})
-    assert again == row
-    assert len(fake_db.store["users"]) == 1
-    print("  OK  Adopted user is onboarded → dashboard; repeat login stable")
-
-
-def test_adoption_falls_back_to_name_from_stale():
-    """No name in JWT claims → stale row's name is kept."""
-    from app.routes.users import ensure_user_exists
-
-    fake_db = _seed_adoptable_store()
-    row = ensure_user_exists(fake_db, ADOPT_NEW_SUB, {"email": ADOPT_EMAIL})
-    assert row["name"] == "Old Name"
-    print("  OK  Missing claim name falls back to stale row name")
-
-
-def test_adoption_blocked_when_fresh_identity_owns_rows():
-    """Fresh sub already owning rows → 409, stale untouched (manual merge needed)."""
+def test_visible_stale_row_is_never_adopted():
+    """A same-email row owned by another id is never merged/re-pointed/deleted."""
     from fastapi import HTTPException
     from app.routes.users import ensure_user_exists
 
     fake_db = _seed_adoptable_store()
-    # Simulate pre-existing child rows under the fresh sub (should be
-    # impossible via FK, but the guard must hold regardless).
-    fake_db.store["attendance_baselines"].append(
-        {"id": "bl-x", "user_id": ADOPT_NEW_SUB, "subject_id": "s9", "conducted": 1, "present": 1}
-    )
-    try:
-        ensure_user_exists(fake_db, ADOPT_NEW_SUB, {"email": ADOPT_EMAIL})
-        raise AssertionError("expected 409")
-    except HTTPException as e:
-        assert e.status_code == 409
-    # Nothing modified: stale + its children intact, no canonical row
-    assert len(fake_db.store["users"]) == 1
-    assert fake_db.store["users"][0]["id"] == ADOPT_STALE_ID
-    print("  OK  Adoption blocked when fresh identity owns rows (409, nothing touched)")
+    claims = {"email": ADOPT_EMAIL, "user_metadata": {"name": "New Name"}}
+    with pytest.raises(HTTPException) as exc:
+        ensure_user_exists(fake_db, ADOPT_NEW_SUB, claims)
+    assert exc.value.status_code == 409
+    _assert_other_user_untouched(fake_db)
 
 
-def test_adoption_via_http_get_me():
-    """End-to-end: GET /me auto-adopts a visible stale row (no 409, no onboarding loop)."""
+def test_get_me_never_adopts_visible_stale_row(es256_env):
+    """End-to-end: colliding email → 409; the other user's data is untouched."""
+    from app.core.config import get_settings
+
     fake_db = _seed_adoptable_store()
     try:
-        # No owner scoping → stale visible → adoption path (claims empty here
-        # would use placeholder email; inject claims via direct ensure instead).
-        # Use real auth with an HS256 token carrying the colliding email:
-        import time
-        import jwt as pyjwt
-        import os
-        os.environ["SUPABASE_JWT_SECRET"] = "test-secret-32bytes-long-enough!!"
-        os.environ["SUPABASE_URL"] = "https://test.supabase.co"
-        from app.core.config import get_settings
-        get_settings.cache_clear()
-        from app.core.auth import reset_jwks_cache
-        reset_jwks_cache()
-
         app.dependency_overrides[get_user_db] = lambda: fake_db
-        token = pyjwt.encode(
-            {
-                "sub": ADOPT_NEW_SUB,
-                "email": ADOPT_EMAIL,
-                "user_metadata": {"name": "HTTP Adoptee"},
-                "iss": "https://test.supabase.co/auth/v1",
-                "aud": "authenticated",
-                "exp": int(time.time()) + 3600,
-            },
-            "test-secret-32bytes-long-enough!!",
-            algorithm="HS256",
+        token = es256_env.token(
+            ADOPT_NEW_SUB,
+            email=ADOPT_EMAIL,
+            user_metadata={"name": "HTTP Attacker"},
         )
-        client = TestClient(app)
-        resp = client.get("/api/users/me", headers={"Authorization": f"Bearer {token}"})
-        assert resp.status_code == 200, resp.text
-        row = resp.json()
-        assert row["id"] == ADOPT_NEW_SUB
-        assert row["email"] == ADOPT_EMAIL
-        assert row["onboarded"] is True
-        assert len(fake_db.store["users"]) == 1
-        print("  OK  GET /me adopts visible stale row end-to-end")
+        resp = TestClient(app).get(
+            "/api/users/me", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert resp.status_code == 409, resp.text
+        assert "already registered" in resp.json()["detail"]
+        _assert_other_user_untouched(fake_db)
+        print("  OK  GET /me refuses to adopt another user's visible row (409)")
     finally:
         app.dependency_overrides.clear()
         get_settings.cache_clear()

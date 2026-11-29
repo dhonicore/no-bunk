@@ -1,5 +1,5 @@
 from app.models.semester import SemesterConfig, SemesterConfigCreate
-from app.models.user import User, UserCreate, UserPatch
+from app.models.user import CohortUpdate, User, UserCreate, UserPatch
 from app.models.subject import Subject, SubjectCreate
 from app.models.attendance import (
     AttendanceStatus,
@@ -28,6 +28,7 @@ __all__ = [
     "User",
     "UserCreate",
     "UserPatch",
+    "CohortUpdate",
     "Subject",
     "SubjectCreate",
     "AttendanceStatus",

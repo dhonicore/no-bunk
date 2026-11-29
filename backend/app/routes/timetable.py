@@ -18,7 +18,12 @@ DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 @router.get("/semester/{semester_id}")
 def get_timetable(semester_id: str, section: str | None = None, batch: str | None = None):
     db = get_db()
-    query = db.table("timetable_entries").select("*, subjects(name)").eq("semester_id", semester_id)
+    query = (
+        db.table("timetable_entries")
+        .select("id, semester_id, section, batch, day_of_week, subject_id, "
+                "start_time, end_time, room, is_lab, subjects(name)")
+        .eq("semester_id", semester_id)
+    )
     if section:
         query = query.eq("section", section)
     if batch:
@@ -106,8 +111,6 @@ def get_week_schedule(
     request: Request,
     user_id: str = Depends(get_current_user_id),
     db: Client = Depends(get_user_db),
-    section: str | None = None,
-    batch: str | None = None,
 ):
     """
     Weekly timetable for the student's section/batch.
@@ -119,10 +122,10 @@ def get_week_schedule(
     Music/Yoga, Events), so every row here is attendance-bearing.
     """
     user = ensure_user_exists(db, user_id, get_auth_claims(request))
-    use_section = section or user.get("section", "A")
-    # batch=None means "theory only"; default to the student's batch so
-    # their lab rotation resolves to the correct lab subject.
-    use_batch = batch if batch is not None else user.get("batch")
+    # Always derive cohort from the authenticated user's row; query params
+    # must not let a student view another section/batch's timetable.
+    use_section = user.get("section", "A")
+    use_batch = user.get("batch")
     semester_id = user.get("semester_id")
 
     if not semester_id:

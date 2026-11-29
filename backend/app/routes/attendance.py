@@ -312,6 +312,13 @@ def set_baseline(
     if rows:
         db.table("attendance_baselines").insert(rows).execute()
 
+    # Only a successful baseline save marks the account onboarded. Clients
+    # cannot flip this flag through PATCH /api/users/me.
+    try:
+        db.table("users").update({"onboarded": True}).eq("id", user_id).execute()
+    except Exception as e:
+        logger.warning("Failed to mark user %s onboarded: %s", user_id, e)
+
     return {"message": "baselines set", "count": len(payload.baselines)}
 
 
@@ -372,7 +379,7 @@ def mark_record(
     try:
         ctx = load_semester_context(db, semester_id)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Semester not found")
+        raise HTTPException(status_code=404, detail="Semester not found")
 
     # 3. Validate subject + schedule using cached context (0 DB queries)
     _validate_subject_from_ctx(ctx, record.subject_id)
@@ -428,7 +435,15 @@ def mark_record(
                 .execute()
             )
             if not result.data:
-                raise
+                logger.warning(
+                    "attendance insert race for user=%s subject=%s date=%s: "
+                    "winning row not visible on re-read",
+                    user_id, record.subject_id, record.date.isoformat(),
+                )
+                raise HTTPException(
+                    status_code=409,
+                    detail="This attendance record was changed by another request. Please retry.",
+                )
 
     return {"message": "record marked", "data": result.data[0]}
 
@@ -453,7 +468,7 @@ def mark_records_bulk(
     try:
         ctx = load_semester_context(db, semester_id)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Semester not found")
+        raise HTTPException(status_code=404, detail="Semester not found")
 
     # Validate all subjects + schedules using cached context (0 DB queries per record)
     session_counts: dict[tuple[str, str], int] = {}
@@ -574,7 +589,7 @@ def delete_record(
     try:
         ctx = load_semester_context(db, semester_id)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Semester not found")
+        raise HTTPException(status_code=404, detail="Semester not found")
 
     # 3. Validate subject belongs to this semester (0 DB queries)
     _validate_subject_from_ctx(ctx, subject_id)
