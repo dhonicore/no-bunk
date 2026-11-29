@@ -131,3 +131,5 @@ cd frontend && npm run build
 - No credentials are tracked. `scan_secrets.py` checks working tree, staged changes, gitignored secret files and full history. Rotation is a manual procedure documented in `backend/docs/CREDENTIAL_ROTATION.md`.
 
 More detail: `backend/README.md`, `frontend/README.md`, `backend/docs/`, `frontend/docs/`. Files in `docs/archive/` are historical snapshots, not current guidance.
+
+this is just for my college and for my department.
