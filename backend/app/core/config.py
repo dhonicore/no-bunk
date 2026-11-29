@@ -1,11 +1,17 @@
 from pydantic_settings import BaseSettings
 from functools import lru_cache
+from urllib.parse import urlsplit
+
+
+# Explicitly enumerated so a wildcard never silently widens a credentialed API.
+CORS_ALLOWED_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
+CORS_ALLOWED_HEADERS = ["Authorization", "Content-Type"]
 
 
 class Settings(BaseSettings):
     supabase_url: str = ""
     supabase_key: str = ""
-    supabase_jwt_secret: str = ""
+
     # Server-only key for scripts/backfill_baseline_as_of.py (RLS would hide
     # other users' rows from supabase_key). Declared so .env / the platform may
     # define it without breaking startup — never read by the app itself.
@@ -19,19 +25,83 @@ class Settings(BaseSettings):
     # Example: "https://app.nobunk.com,https://www.nobunk.com"
     cors_origins: str = ""
 
+    # HTTP hardening / rate limiting. Enable trusted proxy headers ONLY behind
+    # a proxy you control (Render/Vercel); otherwise X-Forwarded-For is
+    # client-spoofable and would let an attacker reset their own bucket.
+    # Default to production-like behaviour so interactive docs are not exposed
+    # merely because an operator forgot to set the variable.
+    environment: str = "production"
+    trust_proxy_headers: bool = False
+    enforce_https: bool = False
+    allowed_hosts: str = ""
+    rate_limit_enabled: bool = True
+    rate_limit_in_tests: bool = False
+    rate_limit_per_minute: int = 120
+    rate_limit_expensive_per_minute: int = 20
+    rate_limit_per_user: bool = True
+    # When set, rate limiting is shared across workers/instances via Redis and
+    # storage failures fail closed. Leave empty only for local/dev or when an
+    # edge WAF is the authoritative control.
+    rate_limit_redis_url: str = ""
+    rate_limit_redis_timeout: float = 0.2
+    rate_limit_redis_prefix: str = "nobunk:rl:"
+    # Request bodies are bounded before JSON parsing (413 on larger bodies).
+    max_request_body_bytes: int = 65_536
+
     # Unknown keys (platform-injected env vars, future script-only settings)
     # must never crash the app at import time.
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 
     @property
     def cors_origin_list(self) -> list[str]:
-        """Parse cors_origins string into a list, falling back to localhost for dev."""
-        if self.cors_origins.strip():
-            return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
-        return [
-            "http://localhost:5173",
-            "http://localhost:5174",
-        ]
+        """Parse and validate the CORS allowlist; fail closed on wildcards."""
+        raw = self.cors_origins.strip()
+        if not raw:
+            return [
+                "http://localhost:5173",
+                "http://localhost:5174",
+            ]
+        origins = [o.strip() for o in raw.split(",") if o.strip()]
+        if not origins:
+            raise ValueError("CORS_ORIGINS must contain at least one origin")
+        for origin in origins:
+            if "*" in origin:
+                raise ValueError(
+                    "CORS_ORIGINS cannot contain '*' when credentials are enabled"
+                )
+            parts = urlsplit(origin)
+            if parts.scheme not in ("http", "https") or not parts.netloc:
+                raise ValueError(
+                    f"CORS_ORIGINS entries must be absolute http(s) origins: {origin!r}"
+                )
+            if parts.path not in ("", "/") or parts.query or parts.fragment:
+                raise ValueError(
+                    f"CORS_ORIGINS entries must be origins without path/query: {origin!r}"
+                )
+        return origins
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment.strip().lower() in {"production", "prod"}
+
+    @property
+    def allowed_host_list(self) -> list[str]:
+        return [h.strip() for h in self.allowed_hosts.split(",") if h.strip()]
+
+    @property
+    def expensive_paths(self) -> tuple[str, ...]:
+        return (
+            "/api/attendance/record/bulk",
+            "/api/attendance/baseline",
+        )
+
+    @property
+    def cors_methods(self) -> list[str]:
+        return list(CORS_ALLOWED_METHODS)
+
+    @property
+    def cors_headers(self) -> list[str]:
+        return list(CORS_ALLOWED_HEADERS)
 
 
 @lru_cache
