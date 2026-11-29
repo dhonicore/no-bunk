@@ -1,14 +1,18 @@
-# NoBunk V2 Backend
+# NoBunk backend
+
+FastAPI service for the [NoBunk](../README.md) app. See the root README for product behaviour and deployment topology.
 
 ## Setup
 
+Python 3.14 (see `.python-version`).
+
 ```bash
-python -m venv venv
-source venv/bin/activate
+python -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 # Edit .env with your values
-uvicorn app.main:app --reload
+uvicorn app.main:app --reload   # http://localhost:8000
 ```
 
 ## Migrations (Supabase SQL Editor)
@@ -45,33 +49,32 @@ SUPABASE_DB_URL=... python scripts/verify_rls_policies.py   # inspects live pg_p
 python -m pytest -q                                   # includes policy-verifier unit tests
 ```
 
-Both checks run in CI (`.github/workflows/security.yml`). The RLS job needs a
-`SUPABASE_DB_URL` repository secret and **fails closed** when it is absent.
+Secret scan, tests, migration check and RLS preflight run in CI
+(`.github/workflows/security.yml`). The RLS job needs a `SUPABASE_DB_URL`
+repository secret and **fails closed** when it is absent.
 Access tokens are verified as ES256 against Supabase JWT Signing Keys. The
 shared-secret HS256 path has been **removed entirely**: no configuration
 value can re-enable it, and a public JWKS `kid` can never be used as an HMAC
 secret. See
 `docs/CREDENTIAL_ROTATION.md` for the manual rotation procedure and
-`docs/DEPLOYMENT_CONFIG.md` for the production CORS/health checklist.
+`docs/DEPLOYMENT_CONFIG.md` for the production CORS/health checklist. A
+same-email conflict (HTTP 409) is resolved out of band using
+`docs/MANUAL_merge_stale_user.md`.
 
 ## Structure
 
 ```
 app/
-├── main.py              # FastAPI app factory
-├── core/
-│   ├── config.py        # Settings via pydantic-settings
-│   └── database.py      # Supabase client
-├── models/              # Pydantic schemas (request/response)
-│   ├── user.py
-│   ├── subject.py
-│   ├── attendance.py
-│   └── timetable.py
-├── routes/              # API route modules
-│   ├── users.py
-│   ├── subjects.py
-│   ├── attendance.py
-│   └── dashboard.py
-└── services/            # Business logic (deterministic calculations)
-    └── attendance.py
+├── main.py           # app factory, middleware, health endpoint
+├── core/             # config, JWT auth, per-request Supabase client,
+│                     # response headers, rate limiting, time helpers
+├── models/           # Pydantic request/response schemas
+├── routes/           # 13 API routers (users, attendance, dashboard,
+│                     # forecast, timetable, onboarding, shared config reads)
+└── services/         # attendance.py (pure math), semester.py (DB context
+                      # and cache), target.py, baseline_backfill.py
+migrations/           # ordered SQL; 000/002/003/004 are quarantined dev-only
+scripts/              # migration, secret and live-RLS verification
+tests/                # pytest suite (offline fakes, no live DB required)
+docs/                 # rotation, deployment, manual merge runbook, RLS query
 ```
