@@ -112,8 +112,10 @@ export function Dashboard() {
       ? yesterday.classes.filter((c) => c.recorded_status == null).length
       : 0;
 
-  const [recordingId, setRecordingId] = useState<string | null>(null);
-  // Subjects with an in-flight undo (DELETE). Separate from recordingId
+  // One entry per in-flight subject: concurrent taps on different cards must
+  // not clear each other's saving indicator or re-enable duplicate submits.
+  const [recordingIds, setRecordingIds] = useState<Record<string, true>>({});
+  // Subjects with an in-flight undo (DELETE). Separate from recordingIds
   // so the status line can say "Undoing…" instead of "Saving…".
   const [undoIds, setUndoIds] = useState<Record<string, true>>({});
   const [recordError, setRecordError] = useState<string | null>(null);
@@ -297,7 +299,7 @@ export function Dashboard() {
       // The tapped card's buttons stay disabled while its request is in
       // flight, so duplicate submissions are impossible from the UI.
       setLocalRecords((prev) => ({ ...prev, [subjectId]: status }));
-      setRecordingId(subjectId);
+      setRecordingIds((prev) => ({ ...prev, [subjectId]: true }));
       setRecordError(null);
 
       try {
@@ -330,7 +332,11 @@ export function Dashboard() {
         dashQuery.refetch();
         todayQuery.refetch();
       } finally {
-        setRecordingId(null);
+        setRecordingIds((prev) => {
+          const next = { ...prev };
+          delete next[subjectId];
+          return next;
+        });
       }
     },
     [today, soundOn, dashQuery, todayQuery, semesterQuery, upcomingQuery],
@@ -338,7 +344,7 @@ export function Dashboard() {
 
   const handleUndo = useCallback(
     async (subjectId: string) => {
-      if (!today || recordingId === subjectId) return;
+      if (!today || recordingIds[subjectId] === true) return;
       // Effective status = the latest local tap if one exists (a just-tapped
       // mark may not be on the server yet), otherwise the server's value.
       // A failed DELETE leaves either untouched, so reverting is just
@@ -351,7 +357,7 @@ export function Dashboard() {
       // Optimistic unmark: null-valued key (see hasOwn merge above).
       setLocalRecords((prev) => ({ ...prev, [subjectId]: null }));
       setUndoIds((prev) => ({ ...prev, [subjectId]: true }));
-      setRecordingId(subjectId);
+      setRecordingIds((prev) => ({ ...prev, [subjectId]: true }));
       setRecordError(null);
 
       try {
@@ -385,10 +391,14 @@ export function Dashboard() {
           delete next[subjectId];
           return next;
         });
-        setRecordingId(null);
+        setRecordingIds((prev) => {
+          const next = { ...prev };
+          delete next[subjectId];
+          return next;
+        });
       }
     },
-    [today, recordingId, soundOn, localRecords, dashQuery, todayQuery, semesterQuery, upcomingQuery],
+    [today, recordingIds, soundOn, localRecords, dashQuery, todayQuery, semesterQuery, upcomingQuery],
   );
 
   if (loading && !dash) {
@@ -609,7 +619,7 @@ export function Dashboard() {
                 key={classItem.id}
                 classItem={classItem}
                 index={index}
-                isRecording={recordingId === classItem.subject.id}
+                isRecording={recordingIds[classItem.subject.id] === true}
                 undoing={undoIds[classItem.subject.id] === true}
                 onRecord={handleRecord}
                 onUndo={handleUndo}

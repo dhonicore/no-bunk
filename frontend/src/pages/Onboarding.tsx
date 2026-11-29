@@ -5,6 +5,7 @@ import {
   fetchScheduledCounts,
   patchUser,
   setBaselines,
+  setCohort,
 } from "../lib/api";
 import type { ScheduledSubject } from "../types";
 
@@ -73,6 +74,44 @@ function validateBaseline(baseline: BaselineSubject[]): string | null {
   return null;
 }
 
+/**
+ * Ordering is security-relevant: a failed baseline save must NOT leave the
+ * user flagged as onboarded, or they can never return to retry it.
+ * Exported for a direct regression test of the call order.
+ */
+export async function completeOnboardingFlow(
+  actions: {
+    patchUser: (data: {
+      name: string; section: string; batch: string;
+      attendance_target: number; onboarded: boolean;
+    }) => Promise<void>;
+    setBaselines: (rows: Array<{ subject_id: string; conducted: number; present: number }>) => Promise<void>;
+    refreshProfile: () => Promise<void>;
+    completeOnboarding: () => void;
+  },
+  profile: Profile,
+  baseline: BaselineSubject[],
+): Promise<void> {
+  const toSave = baseline
+    .filter((s) => s.scheduled_count > 0)
+    .map((s) => ({
+      subject_id: s.subject_id,
+      conducted: s.scheduled_count,
+      present: parseInt(s.present, 10) || 0,
+    }));
+
+  if (toSave.length > 0) await actions.setBaselines(toSave);
+  await actions.patchUser({
+    name: profile.name,
+    section: profile.section,
+    batch: profile.batch,
+    attendance_target: profile.attendanceTarget,
+    onboarded: true,
+  });
+  await actions.refreshProfile();
+  actions.completeOnboarding();
+}
+
 const INITIAL: OnboardingState = {
   profile: { name: "", section: "A", batch: "A2", attendanceTarget: 85 },
   baseline: [],
@@ -109,6 +148,23 @@ export function Onboarding() {
     []
   );
 
+  // Persist the chosen cohort FIRST: scheduled-counts and the baseline POST
+  // both read the stored section/batch, so they must already agree here.
+  const continueFromProfile = useCallback(async () => {
+    if (state.loading) return;
+    setState((s) => ({ ...s, loading: true, error: null }));
+    try {
+      await setCohort(profile.section, profile.batch);
+      setState((s) => ({ ...s, loading: false, step: 2 }));
+    } catch (err) {
+      setState((s) => ({
+        ...s,
+        loading: false,
+        error: err instanceof Error ? err.message : "Failed to save section/batch",
+      }));
+    }
+  }, [state.loading, profile.section, profile.batch]);
+
   useEffect(() => {
     if (step !== 2 || baseline.length > 0) return;
 
@@ -117,10 +173,7 @@ export function Onboarding() {
     (async () => {
       setState((s) => ({ ...s, loading: true, error: null }));
       try {
-        const data = await fetchScheduledCounts(
-          profile.section,
-          profile.batch
-        );
+        const data = await fetchScheduledCounts();
         if (cancelled) return;
         const bl: BaselineSubject[] = (data.subjects ?? []).map(
           (s: ScheduledSubject) => ({
@@ -151,31 +204,11 @@ export function Onboarding() {
 
     setState((s) => ({ ...s, submitting: true }));
     try {
-      await patchUser({
-        name: profile.name,
-        section: profile.section,
-        batch: profile.batch,
-        attendance_target: profile.attendanceTarget,
-        onboarded: true,
-      });
-
-      const toSave = baseline
-        .filter((s) => s.scheduled_count > 0)
-        .map((s) => ({
-          subject_id: s.subject_id,
-          conducted: s.scheduled_count,
-          present: parseInt(s.present, 10) || 0,
-        }));
-
-      if (toSave.length > 0) {
-        await setBaselines(toSave);
-      }
-
-      // Reload the profile so the freshly saved name/target are authoritative
-      // before the app treats onboarding as complete (otherwise the shell can
-      // keep showing the pre-onboarding placeholder profile).
-      await refreshProfile();
-      completeOnboarding();
+      await completeOnboardingFlow(
+        { patchUser, setBaselines, refreshProfile, completeOnboarding },
+        profile,
+        baseline,
+      );
       navigate("/dashboard", { replace: true });
     } catch (err) {
       setState((s) => ({
@@ -211,7 +244,9 @@ export function Onboarding() {
           <ProfileStep
             profile={profile}
             onChange={updateProfile}
-            onContinue={() => setStep(2)}
+            onContinue={continueFromProfile}
+            loading={loading}
+            error={error}
           />
         )}
         {step === 2 && (
@@ -243,10 +278,14 @@ function ProfileStep({
   profile,
   onChange,
   onContinue,
+  loading,
+  error,
 }: {
   profile: Profile;
   onChange: (field: keyof Profile, value: string | number) => void;
   onContinue: () => void;
+  loading: boolean;
+  error: string | null;
 }) {
   return (
     <div className="flex-1 flex flex-col px-5 sm:px-8 py-8 max-w-lg mx-auto w-full animate-in">
@@ -339,12 +378,16 @@ function ProfileStep({
         </div>
       </div>
 
+      {error && (
+        <p role="alert" className="text-[13px] font-semibold text-danger mt-4">{error}</p>
+      )}
       <div className="mt-auto pt-8">
         <button
           onClick={onContinue}
-          className="nb-btn nb-focusable nb-btn-primary w-full py-3.5 text-[14px] font-bold"
+          disabled={loading}
+          className="nb-btn nb-focusable nb-btn-primary w-full py-3.5 text-[14px] font-bold disabled:opacity-40 disabled:pointer-events-none"
         >
-          Continue
+          {loading ? "Saving…" : "Continue"}
         </button>
       </div>
     </div>
