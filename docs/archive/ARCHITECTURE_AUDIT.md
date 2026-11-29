@@ -1,3 +1,8 @@
+> **HISTORICAL — SUPERSEDED.** Point-in-time snapshot of commit `de60e46` (2026-09-19).
+> Paths, line numbers, test counts and behaviour below are stale; some statements are
+> contradicted by current code. Do not use as a source of truth. The current overview is
+> `README.md`; the authoritative detail is the code under `backend/` and `frontend/`.
+
 # NoBunk V2 - Architecture Audit
 
 > Date: 2026-09-19 | Branch: main (de60e46) | Scope: Full codebase (10 tables, 13 route modules)

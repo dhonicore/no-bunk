@@ -1,3 +1,8 @@
+> **HISTORICAL — SUPERSEDED.** Planning snapshot of commit `de60e46` (2026-09-19).
+> Items described here were subsequently implemented or changed; line numbers and
+> proposals no longer describe the current tree. Do not act on it. The current overview
+> is `README.md`; the authoritative detail is the code under `backend/` and `frontend/`.
+
 # NoBunk V2 — First Implementation Plan
 
 **Generated:** 2026-09-19  

@@ -92,7 +92,7 @@ def ensure_user_exists(db, user_id: str, claims: dict) -> dict:
     There is deliberately NO automatic cross-id account adoption. A
     same-email row under a different id is a conflict (409), resolved
     out of band with the documented service-role procedure in
-    backend/migrations/MANUAL_merge_stale_user.md. Application code
+    backend/docs/MANUAL_merge_stale_user.md. Application code
     must never update or delete a row whose id differs from the
     authenticated user's id.
     """
