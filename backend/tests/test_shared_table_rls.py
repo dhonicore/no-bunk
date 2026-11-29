@@ -50,3 +50,45 @@ def test_dev_migration_warns_against_production_use():
     sql = (MIGRATIONS / "004_rls_policies.sql").read_text()
     assert "DEV ONLY" in sql
     assert "NEVER RUN THIS ON PRODUCTION" in sql
+
+
+def test_dev_migration_is_guarded_and_transactional():
+    sql = (MIGRATIONS / "004_rls_policies.sql").read_text()
+    assert "nobunk.allow_dev_migration" in sql
+    assert "RAISE EXCEPTION" in sql
+    assert sql.upper().count("BEGIN;") >= 1
+    assert "COMMIT;" in sql.upper()
+    assert "Run 011_drop_legacy_permissive_policies.sql" in sql
+
+
+def test_full_reset_migration_is_guarded():
+    sql = (MIGRATIONS / "000_full_reset.sql").read_text()
+    assert "nobunk.allow_full_reset" in sql
+    assert "RAISE EXCEPTION" in sql
+    assert "COMMIT;" in sql.upper()
+
+
+def test_production_migration_never_grants_shared_writes():
+    sql = (MIGRATIONS / "005_rls_production.sql").read_text()
+    shared = sql.split("STEP 3: PUBLIC/SHARED TABLES", 1)[1]
+    assert "FOR ALL" not in shared.upper()
+    assert shared.count("FOR SELECT") == len(SHARED_TABLES)
+
+
+def test_production_migration_is_transactional_and_idempotent():
+    sql = (MIGRATIONS / "005_rls_production.sql").read_text()
+    upper = sql.upper()
+    assert upper.count("BEGIN;") >= 1
+    assert upper.count("COMMIT;") >= 1
+    assert upper.index("BEGIN;") < upper.index("COMMIT;")
+
+    creates = re.findall(
+        r'CREATE\s+POLICY\s+"([^"]+)"\s+ON\s+(\w+)', sql, re.IGNORECASE
+    )
+    assert len(creates) == 18
+    for name, table in creates:
+        assert re.search(
+            rf'DROP\s+POLICY\s+IF\s+EXISTS\s+"{re.escape(name)}"\s+ON\s+{re.escape(table)}\s*;',
+            sql,
+            re.IGNORECASE,
+        ), (name, table)

@@ -25,35 +25,55 @@ Usage:
 
 import jwt
 import time
+import pytest
 from unittest.mock import patch, MagicMock, call
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.testclient import TestClient
 from app.core.auth import get_current_user_id
 from app.core.database import get_user_db, get_db
-
+from tests.jwt_helpers import JWKSKeyServer
 
 # ── Test fixtures ─────────────────────────────────────────────
 
-TEST_SECRET = "test-secret-key-for-unit-tests-32bytes!"
+TEST_SECRET = "test-only-secret-not-used-by-the-app"
 TEST_SUPABASE_URL = "https://test.supabase.co"
 TEST_ISSUER = f"{TEST_SUPABASE_URL}/auth/v1"
 TEST_AUDIENCE = "authenticated"
 USER_A = "11111111-1111-1111-1111-111111111111"
 USER_B = "22222222-2222-2222-2222-222222222222"
 
+_KEY_SERVER: JWKSKeyServer | None = None
 
-def _make_token(sub: str = USER_A, exp: int | None = None) -> str:
-    payload: dict = {
-        "sub": sub,
-        "iss": TEST_ISSUER,
-        "aud": TEST_AUDIENCE,
-    }
-    payload["exp"] = exp if exp is not None else int(time.time()) + 3600
-    return jwt.encode(payload, TEST_SECRET, algorithm="HS256")
+
+@pytest.fixture(autouse=True)
+def _es256_keys(monkeypatch):
+    """Serve real ES256 signing keys for every test in this module."""
+    global TEST_SUPABASE_URL, TEST_ISSUER, _KEY_SERVER
+    from app.core.auth import reset_jwks_cache
+    from app.core.config import get_settings
+
+    reset_jwks_cache()
+    with JWKSKeyServer() as server:
+        _KEY_SERVER = server
+        TEST_SUPABASE_URL = server.base_url
+        TEST_ISSUER = server.issuer
+        monkeypatch.delenv("SUPABASE_JWT_SECRET", raising=False)
+        monkeypatch.setenv("SUPABASE_URL", server.base_url)
+        monkeypatch.setenv("SUPABASE_KEY", "test-anon-key")
+        get_settings.cache_clear()
+        yield
+        _KEY_SERVER = None
+    get_settings.cache_clear()
+    reset_jwks_cache()
+
+
+def _make_token(sub: str = USER_A, exp: int | None = None, **kwargs) -> str:
+    return _KEY_SERVER.token(sub, exp=exp, **kwargs)
 
 
 def _setup_settings(monkeypatch):
-    monkeypatch.setenv("SUPABASE_JWT_SECRET", TEST_SECRET)
+    # The autouse fixture already configured URL/settings; keep this helper
+    # for call-site compatibility and ensure a clean JWKS cache.
     monkeypatch.setenv("SUPABASE_URL", TEST_SUPABASE_URL)
     monkeypatch.setenv("SUPABASE_KEY", "test-anon-key")
     from app.core.config import get_settings
@@ -100,14 +120,11 @@ class RLSMockClient:
 
     @staticmethod
     def _extract_uid(token: str) -> str | None:
+        # Test double only: the real auth dependency has already verified
+        # the signature before the token reaches PostgREST. The mock just
+        # needs the subject to emulate auth.uid() for RLS.
         try:
-            payload = jwt.decode(
-                token,
-                TEST_SECRET,
-                algorithms=["HS256"],
-                audience=TEST_AUDIENCE,
-                options={"verify_exp": False},
-            )
+            payload = jwt.decode(token, options={"verify_signature": False})
             return payload.get("sub")
         except Exception:
             return None
@@ -266,7 +283,7 @@ def test_get_user_db_creates_client_with_jwt(monkeypatch):
         resp = client.get("/test", headers={"Authorization": f"Bearer {token}"})
 
     assert resp.status_code == 200
-    assert captured["url"] == "https://test.supabase.co"
+    assert captured["url"] == TEST_SUPABASE_URL
     assert captured["key"] == "test-anon-key"
     assert captured["options"].headers["Authorization"] == f"Bearer {token}"
     assert "apikey" not in captured["options"].headers
@@ -748,17 +765,30 @@ def test_expired_token_rejected(monkeypatch):
     print(f"  OK  Expired JWT rejected on user-scoped endpoints")
 
 
-def test_wrong_secret_rejected(monkeypatch):
-    """JWT signed with wrong secret is rejected."""
+def test_wrong_signing_key_rejected(monkeypatch):
+    """Token signed by a rogue key (not in JWKS) is rejected everywhere."""
     _setup_settings(monkeypatch)
+
+    from cryptography.hazmat.primitives.asymmetric import ec
 
     from app.main import app
     client = TestClient(app)
-    bad_token = jwt.encode({"sub": USER_A, "exp": int(time.time()) + 3600}, "wrong-secret", algorithm="HS256")
+    rogue_key = ec.generate_private_key(ec.SECP256R1())
+    bad_token = jwt.encode(
+        {
+            "sub": USER_A,
+            "iss": TEST_ISSUER,
+            "aud": TEST_AUDIENCE,
+            "exp": int(time.time()) + 3600,
+        },
+        rogue_key,
+        algorithm="ES256",
+        headers={"kid": "test-es256-kid"},
+    )
 
     resp = client.get("/api/dashboard", headers={"Authorization": f"Bearer {bad_token}"})
     assert resp.status_code == 401
-    print("  OK  JWT with wrong signing secret rejected (401)")
+    print("  OK  JWT signed by rogue key rejected (401)")
 
 
 # ── 2f. Shared tables work for all users ─────────────────────

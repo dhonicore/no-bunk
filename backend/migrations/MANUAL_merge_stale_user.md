@@ -3,7 +3,8 @@
 # WHEN TO RUN THIS: login returns
 #   API 409: {"detail":"This login's email address is already registered ..."}
 # That means a row with your Google email exists under a DIFFERENT id
-# (in practice: the dev-seed row id `b0000000-...` holding `dhoni@cmrit.ac.in`,
+# (in practice: the dev-seed row id `b0000000-...` holding a reserved
+# `dev-user-b0000000@placeholder.invalid` fixture email,
 # while Supabase Auth issued your login a fresh UUID).
 #
 # WHAT IT DOES: moves that row's attendance to your real auth UUID, deletes
@@ -13,7 +14,7 @@
 #
 # HOW: Supabase Dashboard → SQL Editor → paste each STEP and Run.
 # Replace the three placeholders first:
-#   <GOOGLE_EMAIL> — your Google email, e.g. dhoni@cmrit.ac.in
+#   <GOOGLE_EMAIL> — your real Google email (never a .invalid fixture address)
 #   <JWT_SUB>      — the `sub` claim of your access token. Get it at jwt.io:
 #                    DevTools → Application → Local Storage → copy the
 #                    supabase access token → paste at jwt.io → copy `sub`.

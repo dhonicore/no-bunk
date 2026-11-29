@@ -1,8 +1,23 @@
--- NoBunk V2 — Development Seed Data
--- Run AFTER 001_initial_schema.sql
+-- NoBunk V2 — Development Seed Data (DEV ONLY / DISPOSABLE DATABASES)
+-- Run AFTER 001_initial_schema.sql, ONLY on a disposable development database.
 -- Idempotent: uses ON CONFLICT to avoid duplicates on re-run.
+--
+-- !! NEVER RUN ON PRODUCTION !! This inserts fixed-ID fixture users and a
+-- full semester timetable. It is separated from the production migration
+-- path and refuses to run unless the caller explicitly opts in. The fixture
+-- email uses a reserved `.invalid` domain so seeds cannot claim a real
+-- user's identity.
 
 BEGIN;
+
+DO $$
+BEGIN
+    IF current_setting('nobunk.allow_dev_seed', true) IS DISTINCT FROM 'yes' THEN
+        RAISE EXCEPTION
+            'REFUSED: 002_dev_seed.sql is DEV ONLY. Set '
+            'nobunk.allow_dev_seed = yes only on a disposable database.';
+    END IF;
+END $$;
 
 -- ── 1. Semester Config ───────────────────────────────────────
 WITH sem AS (
@@ -43,7 +58,7 @@ usr AS (
     INSERT INTO users (id, email, name, section, batch, attendance_target, onboarded, semester_id)
     VALUES (
         'b0000000-0000-0000-0000-000000000001'::uuid,
-        'dhoni@cmrit.ac.in',
+        'dev-user-b0000000@placeholder.invalid',
         'Dhoni',
         'A',
         'A2',

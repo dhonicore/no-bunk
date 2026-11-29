@@ -1,6 +1,9 @@
 -- NoBunk V2 — Initial Schema Migration
 -- Run against a clean Postgres/Supabase database.
 -- This file is fully idempotent: safe to re-run against any state.
+-- The whole migration is one transaction.
+
+BEGIN;
 
 -- ──────────────────────────────────────────────────────────
 -- 1. SEMESTER CONFIG
@@ -250,3 +253,5 @@ DO $$ BEGIN
 EXCEPTION
     WHEN duplicate_object THEN NULL;
 END $$;
+
+COMMIT;

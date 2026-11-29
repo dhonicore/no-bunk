@@ -7,7 +7,27 @@
 --   3. Seeds semester, 11 subjects, test user + baselines
 --   4. Seeds timetable, phases, holidays, overrides
 --
--- Safe to run: uses IF NOT EXISTS, ON CONFLICT, and EXCEPTION handling.
+-- !! DESTRUCTIVE — DESTROYS ALL USER DATA !!
+-- The "V1 tables" dropped below are also the real V2 table names. This
+-- script drops them with CASCADE, wiping every user's baselines and
+-- attendance records, then recreates a STALE schema with RLS enabled and
+-- ZERO policies (a total outage). Never run it on a project with real users.
+--
+-- REFUSED BY DEFAULT: wrapped in a single transaction that aborts unless the
+-- caller explicitly opts in with:
+--   SET nobunk.allow_full_reset = 'I_DESTROY_DATA';
+-- Take a verified backup before opting in.
+
+BEGIN;
+
+DO $$
+BEGIN
+    IF current_setting('nobunk.allow_full_reset', true) IS DISTINCT FROM 'I_DESTROY_DATA' THEN
+        RAISE EXCEPTION
+            'REFUSED: 000_full_reset.sql deletes all NoBunk data and leaves '
+            'RLS with no policies. This is for disposable dev databases only.';
+    END IF;
+END $$;
 
 -- ══════════════════════════════════════════════════════════════
 -- STEP 1: DROP V1 TABLES
@@ -240,7 +260,7 @@ usr AS (
     INSERT INTO users (id, email, name, section, batch, attendance_target, onboarded, semester_id)
     VALUES (
         'b0000000-0000-0000-0000-000000000001'::uuid,
-        'dhoni@cmrit.ac.in',
+        'dev-user-b0000000@placeholder.invalid',
         'Dhoni',
         'A',
         'A2',
@@ -508,3 +528,5 @@ ovrs AS (
 )
 
 SELECT 1;
+
+COMMIT;

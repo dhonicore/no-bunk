@@ -1,6 +1,7 @@
--- NoBunk V2 — CMRIT ISE 3rd-Semester Section A Timetable
--- Run AFTER 002_dev_seed.sql
+-- NoBunk V2 — CMRIT ISE 3rd-Semester Section A Timetable (DEV ONLY)
+-- Run AFTER 002_dev_seed.sql, ONLY on a disposable development database.
 -- Idempotent: uses ON CONFLICT to avoid duplicates.
+-- Requires the same explicit dev opt-in as 002_dev_seed.sql.
 --
 -- Actual CMRIT Section A timetable for 3rd Semester ISE.
 -- Non-attendance-tracked periods (Project, Music/Yoga, Club Activity, Events) excluded.
@@ -11,6 +12,15 @@
 --   Thu 08:00-10:00: A1=Java Lab, A2=PM Lab, A3=DSA Lab
 
 BEGIN;
+
+DO $$
+BEGIN
+    IF current_setting('nobunk.allow_dev_seed', true) IS DISTINCT FROM 'yes' THEN
+        RAISE EXCEPTION
+            'REFUSED: 003_timetable_seed.sql is DEV ONLY. Set '
+            'nobunk.allow_dev_seed = yes only on a disposable database.';
+    END IF;
+END $$;
 
 WITH sem AS (
     SELECT id AS semester_id FROM semester_config
