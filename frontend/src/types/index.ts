@@ -10,6 +10,8 @@ export interface SubjectAttendance {
   target: number;
   safeBunks: number;
   status: AttendanceStatus;
+  /** Exact backend comparison of current attendance against the user goal. */
+  belowTarget?: boolean;
 }
 
 export interface TodayClass {
@@ -25,6 +27,10 @@ export interface TodayClass {
   afterSkipPercentage: number;
   /** Backend-computed reason for the verdict. */
   bunkReason: string;
+  /** Exact backend comparison of current attendance against the goal. */
+  belowTarget?: boolean;
+  /** Semester forecast for this subject, when available. */
+  forecast?: SubjectForecast | null;
 }
 
 // ── Raw backend response shapes (for type safety on fetches) ──
@@ -59,6 +65,7 @@ export interface DashboardResponse {
     needs: number;
     status_target?: number;
     planning_target?: number;
+    below_target?: boolean;
   }>;
 }
 
@@ -102,6 +109,8 @@ export interface SubjectForecast {
   final_percentage_if_using_budget: number;
   can_bunk_today: boolean;
   after_skip_percentage: number;
+  /** Exact backend comparison of current attendance against the goal. */
+  below_target?: boolean;
   next_class: {
     date: string;
     start_time: string;
@@ -151,6 +160,8 @@ export interface TodayForecastClass {
   current_percentage: number;
   after_skip_percentage: number;
   can_bunk_today: boolean;
+  /** Exact backend comparison of current attendance against the goal. */
+  below_target?: boolean;
   reason: string;
 }
 

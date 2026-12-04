@@ -114,6 +114,7 @@ def get_semester_forecast(
             "final_percentage_if_using_budget": fc["final_percentage_if_using_budget"],
             "can_bunk_today": verdict["can_bunk_today"],
             "after_skip_percentage": verdict["after_skip_percentage"],
+            "below_target": verdict["below_target"],
             "next_class": (
                 {
                     "date": nxt["date"],
@@ -230,6 +231,7 @@ def get_today_forecast(
             "current_percentage": verdict["current_percentage"],
             "after_skip_percentage": verdict["after_skip_percentage"],
             "can_bunk_today": verdict["can_bunk_today"],
+            "below_target": verdict["below_target"],
             "reason": verdict["reason"],
         })
 

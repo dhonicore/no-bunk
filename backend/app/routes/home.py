@@ -152,6 +152,9 @@ def get_home(
             "subject_id": sid,
             "name": subject["name"],
             "is_lab": subject.get("is_lab", False),
+            "below_target": engine.is_below_target(
+                stats["total_present"], stats["total_conducted"], planning_target
+            ),
             **stats,
         })
     overall = engine.overall_attendance(subject_stats)
@@ -200,6 +203,7 @@ def get_home(
             "current_percentage": verdict["current_percentage"],
             "after_skip_percentage": verdict["after_skip_percentage"],
             "can_bunk_today": verdict["can_bunk_today"],
+            "below_target": verdict["below_target"],
             "reason": verdict["reason"],
         })
     is_holiday = engine.is_holiday(today, ctx.holidays)
@@ -260,6 +264,7 @@ def get_home(
             "final_percentage_if_using_budget": fc["final_percentage_if_using_budget"],
             "can_bunk_today": verdict["can_bunk_today"],
             "after_skip_percentage": verdict["after_skip_percentage"],
+            "below_target": verdict["below_target"],
             "next_class": (
                 {
                     "date": nxt["date"],

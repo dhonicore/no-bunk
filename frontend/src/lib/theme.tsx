@@ -26,8 +26,8 @@ export type ResolvedTheme = "light" | "dark";
 const STORAGE_KEY = "nobunk:theme";
 const META_SELECTOR = 'meta[name="theme-color"]';
 const THEME_COLORS: Record<ResolvedTheme, string> = {
-  light: "#F4F2ED",
-  dark: "#0E0E10",
+  light: "#F4F3EF",
+  dark: "#101113",
 };
 
 function systemTheme(): ResolvedTheme {

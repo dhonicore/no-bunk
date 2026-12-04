@@ -13,12 +13,15 @@ import { cn, useTodayISO } from "../../lib/utils";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../../lib/sound";
 import { useCachedQuery, invalidateCache } from "../../lib/useCachedQuery";
+import { formatPct, useAnimatedNumber } from "../../lib/useAnimatedNumber";
 import { Header } from "./Header";
 import { TodayClassCard } from "./TodayClassCard";
 import { SubjectsOverview } from "./SubjectsOverview";
-import { UpcomingSchedule } from "./UpcomingSchedule";
+import { verdictToneFor } from "../../lib/verdict";
 import type {
+  AttendanceStatus,
   SubjectAttendance,
+  SubjectForecast,
   TodayClass,
   TodayForecastResponse,
 } from "../../types";
@@ -27,13 +30,20 @@ const TARGETS = [75, 80, 85] as const;
 
 type LocalRecord = Record<string, "present" | "absent" | null>;
 
+function subjectStatus(forecast: SubjectForecast | null): AttendanceStatus {
+  if (forecast?.status === "danger") return "danger";
+  if (forecast?.status === "borderline") return "borderline";
+  return "safe";
+}
+
 function joinTodayClasses(
   forecast: TodayForecastResponse,
   subjects: SubjectAttendance[],
+  semesterSubjects: SubjectForecast[],
   target: number,
   local: LocalRecord = {},
 ): TodayClass[] {
-  return forecast.classes.map((c, _i) => {
+  return forecast.classes.map((c) => {
     const subj = subjects.find((s) => s.id === c.subject_id) ?? {
       id: c.subject_id,
       name: c.subject_name,
@@ -45,6 +55,8 @@ function joinTodayClasses(
       safeBunks: 0,
       status: "danger" as const,
     };
+    const subjectForecast =
+      semesterSubjects.find((s) => s.subject_id === c.subject_id) ?? null;
 
     // Local optimism wins while its key exists (a null value is an
     // explicit undo marker, NOT missing data — hence the hasOwn check
@@ -63,7 +75,13 @@ function joinTodayClasses(
 
     return {
       id: `${c.subject_id}-${forecast.date}-${c.start_time}`,
-      subject: { ...subj, name: c.subject_name, percentage: c.current_percentage, target },
+      subject: {
+        ...subj,
+        name: c.subject_name,
+        percentage: c.current_percentage,
+        target,
+        status: subjectForecast ? subjectStatus(subjectForecast) : subj.status,
+      },
       time: c.start_time,
       endTime: c.end_time,
       room: c.room,
@@ -71,6 +89,8 @@ function joinTodayClasses(
       recordedStatus,
       afterSkipPercentage: c.after_skip_percentage,
       bunkReason: c.reason,
+      belowTarget: c.below_target ?? subjectForecast?.below_target,
+      forecast: subjectForecast,
     };
   });
 }
@@ -94,7 +114,6 @@ export function Dashboard() {
   );
   const today = home?.today ?? null;
   const semester = home?.semester ?? null;
-  const upcoming = home?.upcoming ?? null;
 
   const todayISO = useTodayISO();
   const yesterdayISO = home?.yesterday_date ?? todayISO;
@@ -169,24 +188,51 @@ export function Dashboard() {
     }
   }, [pendingTarget, dash?.planningTarget]);
 
-  // Hero status, composed from backend-provided per-subject statuses only.
-  // dangerCount is the backend's own count; borderline subjects are counted
-  // the same way. No thresholds are re-implemented here: worst-of errs
-  // toward attention, never toward false complacency.
-  const borderlineCount = dash?.subjects.filter((s) => s.status === "borderline").length ?? 0;
+  // Hero status, composed from the backend's exact per-subject goal flags.
+  // `below_target` is computed in Python with exact fractions against the
+  // planning goal; the UI never re-derives it from rounded percentages.
+  // A subject above goal with no semester allowance left is "near" the goal:
+  // it cannot absorb another absence, but it is not recovering.
+  // During a rolling deploy an older backend may omit the flag; fall back to
+  // its phase-status counts and label them as the phase requirement, never
+  // as the user's goal.
+  const dashSubjects = dash?.subjects ?? [];
+  const hasBelowFlags = dashSubjects.some((s) => s.belowTarget !== undefined);
+  const belowGoalCount = hasBelowFlags
+    ? dashSubjects.filter((s) => s.belowTarget).length
+    : (dash?.dangerCount ?? 0);
+  const nearGoalCount = hasBelowFlags
+    ? dashSubjects.filter(
+        (s) => s.total > 0 && !s.belowTarget && s.safeBunks === 0,
+      ).length
+    : dashSubjects.filter((s) => s.status === "borderline").length;
+  const heroTarget = hasBelowFlags
+    ? `your ${formatPct(effectiveTarget)}% goal`
+    : `the ${formatPct(dash?.statusTarget ?? effectiveTarget)}% requirement`;
+  const hasOverallData = Boolean(dash && dash.totalConducted > 0);
   const heroStatus =
-    !dash || dash.subjects.length === 0 || dash.totalConducted === 0
+    !dash || dashSubjects.length === 0 || !hasOverallData
       ? null
-      : dash.dangerCount > 0
+      : belowGoalCount > 0
         ? "danger"
-        : borderlineCount > 0
+        : nearGoalCount > 0
           ? "borderline"
           : "safe";
 
-  // Optimism from a previous day must never leak into a new day.
+  // Optimism from a previous day must never leak into a new day. Do not
+  // clear on the FIRST arrival of today's date: a tap can land between the
+  // card rendering and this effect running, and clearing then would erase
+  // the optimistic mark while its request is still in flight.
   const todayDate = today?.date;
+  const prevTodayDateRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    setLocalRecords({});
+    if (
+      prevTodayDateRef.current !== undefined &&
+      prevTodayDateRef.current !== todayDate
+    ) {
+      setLocalRecords({});
+    }
+    prevTodayDateRef.current = todayDate;
   }, [todayDate]);
 
   // NOTE: arrivals deliberately do NOT clear local optimism. The local
@@ -195,15 +241,44 @@ export function Dashboard() {
   // reverting when its own refetch returns older data). Revert happens
   // only on failure; day changes remount this screen.
 
+  const semesterSubjects = useMemo(() => semester?.subjects ?? [], [semester]);
+
   // Single memo keyed on the effective target — previously this was
   // computed twice per render (once with dash.target, once with the
   // effective target), producing a fresh array identity every render.
   const displayTodayClasses = useMemo(() => {
     if (!today || !dash) return [];
-    return joinTodayClasses(today, dash.subjects, effectiveTarget, localRecords);
-  }, [today, dash, effectiveTarget, localRecords]);
+    return joinTodayClasses(today, dash.subjects, semesterSubjects, effectiveTarget, localRecords);
+  }, [today, dash, semesterSubjects, effectiveTarget, localRecords]);
 
-  const semesterSubjects = useMemo(() => semester?.subjects ?? [], [semester]);
+  const animatedOverall = useAnimatedNumber(dash?.overallPercentage ?? 0);
+  const markedToday = displayTodayClasses.filter((c) => c.recordedStatus !== null).length;
+  const remainingToMark = Math.max(0, displayTodayClasses.length - markedToday);
+  const verdictCounts = useMemo(() => {
+    const counts = { safe: 0, attend: 0, recovering: 0, unknown: 0 };
+    for (const c of displayTodayClasses) {
+      if (c.recordedStatus !== null) continue;
+      const tone = verdictToneFor(c);
+      if (tone === "safe") counts.safe += 1;
+      else if (tone === "danger") counts.attend += 1;
+      else if (tone === "warn") counts.recovering += 1;
+      else counts.unknown += 1;
+    }
+    return counts;
+  }, [displayTodayClasses]);
+
+  const todaySummary = useMemo(() => {
+    if (remainingToMark === 0) return "All marked";
+    const parts: string[] = [];
+    if (verdictCounts.safe > 0) parts.push(`${verdictCounts.safe} safe`);
+    if (verdictCounts.attend > 0) parts.push(`${verdictCounts.attend} attend`);
+    if (verdictCounts.recovering > 0) parts.push(`${verdictCounts.recovering} recovering`);
+    if (verdictCounts.unknown > 0) parts.push(`${verdictCounts.unknown} unmarked`);
+    return parts.join(" · ");
+  }, [remainingToMark, verdictCounts]);
+  const remainingSemester =
+    semester?.overall?.total_remaining ??
+    semesterSubjects.reduce((sum, s) => sum + s.remaining_classes, 0);
 
   const handleTargetChange = useCallback(
     async (target: number) => {
@@ -373,27 +448,27 @@ export function Dashboard() {
     // doesn't shift when data arrives.
     return (
       <div aria-busy="true" aria-label="Loading dashboard" data-testid="dashboard-skeleton">
-        <div className="px-5 pt-6 pb-5">
-          <div className="h-3 w-20 rounded bg-surface-elevated animate-pulse mb-2" />
+        <div className="px-4 pt-5 pb-4">
+          <div className="h-3 w-28 rounded bg-surface-elevated animate-pulse mb-2" />
           <div className="h-7 w-40 rounded bg-surface-elevated animate-pulse" />
         </div>
-        <section className="px-5 mb-5">
-          <div className="nb-card-static px-5 py-4">
+        <section className="px-4 mb-5">
+          <div className="nb-card-static px-4 py-4">
             <div className="h-3 w-32 rounded bg-surface-elevated animate-pulse mb-2" />
-            <div className="h-11 w-28 rounded bg-surface-elevated animate-pulse mb-3" />
-            <div className="flex gap-2 mb-3">
+            <div className="h-11 w-28 rounded bg-surface-elevated animate-pulse mb-4" />
+            <div className="h-2 w-full rounded bg-surface-elevated animate-pulse mb-4" />
+            <div className="grid grid-cols-3 gap-2">
               {[0, 1, 2].map((i) => (
-                <div key={i} className="flex-1 h-9 rounded-lg bg-surface-elevated animate-pulse" />
+                <div key={i} className="h-11 rounded-xl bg-surface-elevated animate-pulse" />
               ))}
             </div>
-            <div className="h-3 w-full rounded bg-surface-elevated animate-pulse" />
           </div>
         </section>
-        <section className="px-5 mb-5">
+        <section className="px-4 mb-5">
           <div className="h-3 w-14 rounded bg-surface-elevated animate-pulse mb-3" />
           <div className="flex flex-col gap-2">
             {[0, 1].map((i) => (
-              <div key={i} className="nb-card-static px-5 py-4">
+              <div key={i} className="nb-card-static px-4 py-4">
                 <div className="h-4 w-2/3 rounded bg-surface-elevated animate-pulse mb-3" />
                 <div className="h-3 w-1/3 rounded bg-surface-elevated animate-pulse" />
               </div>
@@ -406,7 +481,7 @@ export function Dashboard() {
 
   if (error && !dash) {
     return (
-      <div className="px-5 pt-12">
+      <div className="px-4 pt-12">
         <div className="nb-card-static px-5 py-10 text-center">
           <p className="text-[15px] font-semibold text-danger mb-2">
             Something went wrong
@@ -416,7 +491,7 @@ export function Dashboard() {
           </p>
           <button
             onClick={() => window.location.reload()}
-            className="nb-btn nb-focusable nb-btn-primary py-2.5 px-6 text-[13px]"
+            className="nb-btn nb-focusable nb-btn-primary px-6 text-[13px]"
           >
             Retry
           </button>
@@ -438,43 +513,85 @@ export function Dashboard() {
       />
 
       {/* Attendance overview */}
-      <section className="px-5 mb-5">
-        <div className="nb-card-static px-5 py-4">
-          <div className={cn("mb-3 transition-opacity duration-200", forecastStale && "opacity-60")}>
-            <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider mb-1">
-              Overall attendance
-            </div>
-            <div className="flex items-baseline gap-1">
-              <span className="font-display text-[44px] font-bold tracking-[-0.03em] leading-none text-ink tabular-nums">
-                {dash.overallPercentage}
-              </span>
-              <span className="text-[24px] font-semibold text-ink-muted">%</span>
-            </div>
-            {heroStatus && (
-              <div
-                className={cn(
-                  "text-[13px] font-semibold mt-1 tabular-nums",
-                  heroStatus === "danger"
-                    ? "text-danger"
-                    : heroStatus === "borderline"
-                      ? "text-warn"
-                      : "text-safe",
+      <section className="px-4 mb-5">
+        <div className="nb-card-static px-4 py-4">
+          <div className={cn("transition-opacity duration-200", forecastStale && "opacity-60")}>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-[0.1em] mb-1">
+                  Overall attendance
+                </div>
+                <div className="flex items-baseline gap-1">
+                  <span className="font-display text-[46px] font-semibold tracking-[-0.035em] leading-none text-ink tabular-nums">
+                    {hasOverallData ? formatPct(animatedOverall) : "—"}
+                  </span>
+                  {hasOverallData && (
+                    <span className="text-[22px] font-semibold text-ink-muted">%</span>
+                  )}
+                </div>
+                {heroStatus ? (
+                  <p
+                    className={cn(
+                      "text-[12px] font-medium mt-1.5 tabular-nums",
+                      heroStatus === "danger"
+                        ? "text-danger"
+                        : heroStatus === "borderline"
+                          ? "text-warn"
+                          : "text-safe",
+                    )}
+                  >
+                    {heroStatus === "danger"
+                      ? `${belowGoalCount} subject${belowGoalCount === 1 ? "" : "s"} below ${heroTarget}`
+                      : heroStatus === "borderline"
+                        ? `${nearGoalCount} subject${nearGoalCount === 1 ? "" : "s"} near ${heroTarget}`
+                        : `On track for ${heroTarget}`}
+                  </p>
+                ) : (
+                  <p className="text-[12px] font-medium text-ink-faint mt-1.5">
+                    No attendance recorded yet
+                  </p>
                 )}
-              >
-                {heroStatus === "danger"
-                  ? `${dash.dangerCount} below target`
-                  : heroStatus === "borderline"
-                    ? `On target · ${borderlineCount} borderline`
-                    : "On track"}
               </div>
-            )}
+              <div className="text-right flex-shrink-0">
+                <p className="text-[12px] font-medium text-ink-muted tabular-nums">
+                  {dash.totalPresent}/{dash.totalConducted}
+                </p>
+                <p className="text-[11px] text-ink-faint mt-0.5 tabular-nums">
+                  {remainingSemester} class{remainingSemester === 1 ? "" : "es"} left
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4">
+              <div
+                className="nb-progress"
+                role="progressbar"
+                aria-label="Overall attendance"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={hasOverallData ? Math.round(dash.overallPercentage) : undefined}
+              >
+                <div
+                  className="nb-progress-fill"
+                  style={{ width: `${hasOverallData ? Math.min(100, Math.max(0, dash.overallPercentage)) : 0}%` }}
+                />
+                <span
+                  aria-hidden="true"
+                  className="nb-progress-marker"
+                  style={{ left: `${Math.min(100, Math.max(0, effectiveTarget))}%` }}
+                />
+              </div>
+              <div className="mt-1.5 flex items-center justify-between text-[11px] text-ink-faint tabular-nums">
+                <span>Attended</span>
+                <span>Goal {formatPct(effectiveTarget)}%</span>
+              </div>
+            </div>
           </div>
 
-          {/* Target selector */}
-          <div className="mb-3">
+          <div className="mt-4 border-t border-border-soft pt-3">
             <div className="flex items-center justify-between mb-2">
-              <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-wider">
-                Target
+              <div className="text-[11px] font-semibold text-ink-faint uppercase tracking-[0.1em]">
+                Goal
               </div>
               {forecastStale && (
                 <span role="status" className="nb-fade flex items-center gap-1.5 text-[11px] font-medium text-ink-faint">
@@ -483,24 +600,17 @@ export function Dashboard() {
                 </span>
               )}
             </div>
-            {/* Two labels when a phase floor differs from the user goal:
-                the phase drives eligibility, the goal drives planning. */}
-            <p className="text-[11px] font-medium text-ink-faint mb-2 tabular-nums">
-              {dash.statusTarget !== dash.planningTarget
-                ? `${dash.phaseName || "Phase"} requires ${dash.statusTarget}% · Your goal: ${effectiveTarget}%`
-                : `Target: ${effectiveTarget}%`}
-            </p>
-            <div className="flex gap-2">
+            <div className="grid grid-cols-3 gap-2">
               {TARGETS.map((t) => (
                 <button
                   key={t}
                   onClick={() => handleTargetChange(t)}
                   aria-pressed={effectiveTarget === t}
                   className={cn(
-                    "nb-pressable nb-focusable flex-1 py-2 text-[13px] font-semibold rounded-lg",
+                    "nb-pressable nb-focusable min-h-11 rounded-xl border px-2 text-[13px] font-semibold tabular-nums",
                     effectiveTarget === t
-                      ? "bg-ink text-bg"
-                      : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
+                      ? "border-accent bg-accent text-accent-ink"
+                      : "border-border bg-transparent text-ink-muted hover:border-ink-faint hover:text-ink",
                     savingTarget && effectiveTarget !== t ? "opacity-50" : "",
                   )}
                 >
@@ -508,22 +618,15 @@ export function Dashboard() {
                 </button>
               ))}
             </div>
+            <p className="text-[11px] font-medium text-ink-faint mt-2 tabular-nums">
+              {dash.statusTarget !== dash.planningTarget
+                ? `${dash.phaseName || "Phase"} requires ${formatPct(dash.statusTarget)}% · Your goal ${formatPct(effectiveTarget)}%`
+                : `Your goal is ${formatPct(effectiveTarget)}%`}
+            </p>
             {targetError && (
               <p role="alert" className="nb-fade text-[12px] font-medium text-danger mt-2">
                 {targetError}
               </p>
-            )}
-          </div>
-
-          {/* Stats */}
-          <div className={cn("flex items-center justify-between text-[13px] pt-3 border-t border-border-soft transition-opacity duration-200", forecastStale && "opacity-60")}>
-            <span className="text-ink-muted tabular-nums">
-              {dash.totalPresent}/{dash.totalConducted} attended
-            </span>
-            {semesterSubjects.length > 0 && (
-              <span className="text-ink-faint tabular-nums">
-                {semesterSubjects.reduce((a, s) => a + s.remaining_classes, 0)} remaining this semester
-              </span>
             )}
           </div>
         </div>
@@ -531,7 +634,7 @@ export function Dashboard() {
 
       {/* Complete yesterday — only when unmarked sessions exist. */}
       {yesterdayUnmarked > 0 && (
-        <section className="px-5 mb-5" aria-label="Complete yesterday">
+        <section className="px-4 mb-5" aria-label="Complete yesterday">
           <button
             type="button"
             onClick={() => navigate(`/history?date=${yesterdayISO}`)}
@@ -551,10 +654,17 @@ export function Dashboard() {
       )}
 
       {/* Today */}
-      <section className="px-5 mb-5">
-        <h2 className="text-[11px] font-semibold text-ink-muted uppercase tracking-wider mb-3 px-0.5">
-          Today
-        </h2>
+      <section className="px-4 mb-5">
+        <div className="flex items-baseline justify-between gap-3 mb-3 px-0.5">
+          <h2 className="text-[11px] font-semibold text-ink-muted uppercase tracking-[0.1em]">
+            Today
+          </h2>
+          {!showAsHoliday && displayTodayClasses.length > 0 && (
+            <span className="text-[11px] font-medium text-ink-faint tabular-nums">
+              {todaySummary}
+            </span>
+          )}
+        </div>
 
         {recordError && (
           <p role="alert" className="nb-fade text-[12px] font-medium text-danger mb-2 px-0.5">
@@ -599,9 +709,6 @@ export function Dashboard() {
         updating={forecastStale}
         forecastKey={dash.planningTarget}
       />
-
-      {/* Upcoming */}
-      <UpcomingSchedule days={upcoming?.days ?? null} />
     </div>
   );
 }

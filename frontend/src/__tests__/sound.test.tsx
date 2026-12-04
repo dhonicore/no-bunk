@@ -208,15 +208,18 @@ describe('sound preference', () => {
     const toggle = await waitFor(() =>
       screen.getByRole('switch', { name: 'Sound and haptics' }),
     );
-    const knob = toggle.querySelector('span');
+    // 44px button target wraps a 28px visual track, which wraps the knob.
+    const track = toggle.querySelector('span');
+    const knob = track?.querySelector('span');
+    expect(track).not.toBeNull();
     expect(knob).not.toBeNull();
     expect(knob!.className).toMatch(/(^|\s)left-0(\s|$)/);
     // Border present in both states so the content box never shifts.
-    expect(toggle.className).toMatch('border');
+    expect(track!.className).toMatch('border');
 
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-checked', 'true');
-    expect(toggle.className).toMatch('border');
+    expect(track!.className).toMatch('border');
     expect(knob!.className).toMatch(/(^|\s)left-0(\s|$)/);
   });
 });

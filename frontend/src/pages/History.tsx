@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Check } from "lucide-react";
+import { Check, X } from "lucide-react";
 import {
   fetchTodayForecast,
   fetchSemesterForecast,
@@ -23,9 +23,9 @@ const STRIP_DAYS = 30;
 
 const fetcherSemesterForecast = () => fetchSemesterForecast();
 
-function weekdayLetter(iso: string): string {
+function weekdayShort(iso: string): string {
   const [y, m, d] = iso.split("-").map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString("en-US", { weekday: "narrow" });
+  return new Date(y, m - 1, d).toLocaleDateString("en-US", { weekday: "short" });
 }
 
 function dayNumber(iso: string): string {
@@ -93,13 +93,13 @@ function HistoryRow({
 }) {
   const sid = group.subject_id;
   return (
-    <div className="nb-card-static px-4 py-3">
-      <div className="flex items-center justify-between gap-3">
+    <div className="px-4 py-3.5">
+      <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <span className="text-[13px] font-medium text-ink truncate block leading-tight">
+          <span className="text-[14px] font-semibold text-ink leading-tight">
             {group.subject_name}
             {group.is_lab && (
-              <span className="ml-1.5 text-[10px] text-ink-faint font-medium">
+              <span className="ml-1.5 text-[10px] font-medium text-ink-faint">
                 Lab
               </span>
             )}
@@ -115,7 +115,7 @@ function HistoryRow({
         </div>
         <span
           className={cn(
-            "text-[12px] font-semibold flex-shrink-0 flex items-center gap-1",
+            "text-[11px] font-semibold flex-shrink-0 flex items-center gap-1 pt-0.5",
             state === "present"
               ? "text-safe"
               : state === "absent"
@@ -135,7 +135,7 @@ function HistoryRow({
             </>
           ) : state === "absent" ? (
             <>
-              <Check size={13} strokeWidth={2.5} aria-hidden="true" />
+              <X size={13} strokeWidth={2.5} aria-hidden="true" />
               Absent
             </>
           ) : (
@@ -143,7 +143,8 @@ function HistoryRow({
           )}
         </span>
       </div>
-      <div className="grid grid-cols-2 gap-2 mt-2.5">
+
+      <div className="mt-3 grid grid-cols-2 gap-2" role="group" aria-label={`Attendance for ${group.subject_name}`}>
         {(["present", "absent"] as const).map((s) => {
           const label = s === "present" ? "Present" : "Absent";
           const active = state === s;
@@ -157,10 +158,10 @@ function HistoryRow({
               aria-pressed={active}
               aria-label={`${label} ${group.subject_name}`}
               className={cn(
-                "nb-pressable nb-focusable py-1.5 text-[12px] font-semibold rounded-lg",
-                active
-                  ? "bg-ink text-bg"
-                  : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
+                "nb-pressable nb-focusable min-h-11 rounded-xl border px-3 text-[12px] font-semibold",
+                active && s === "present" && "border-safe/30 bg-safe-dim text-safe",
+                active && s === "absent" && "border-danger/30 bg-danger-dim text-danger",
+                !active && "border-border bg-transparent text-ink-muted hover:border-ink-faint hover:text-ink",
                 saving && !active && "opacity-50 pointer-events-none",
               )}
             >
@@ -169,6 +170,12 @@ function HistoryRow({
           );
         })}
       </div>
+
+      {state && !saving && (
+        <p className="mt-2 text-[11px] text-ink-faint">
+          Marked {state}. Tap it again to undo.
+        </p>
+      )}
     </div>
   );
 }
@@ -367,19 +374,26 @@ export function History() {
     selectedRef.current?.scrollIntoView?.({ block: "nearest", inline: "center" });
   }, [selected, days.length]);
 
+  const markedCount = groups.filter((g) => {
+    const state = Object.hasOwn(local, g.subject_id)
+      ? local[g.subject_id]
+      : g.recorded_status;
+    return state !== null;
+  }).length;
+
   return (
     <div>
-      <header className="px-5 pt-6 pb-3">
-        <h1 className="text-[28px] font-bold tracking-[-0.02em] leading-tight text-ink">
+      <header className="px-4 pt-5 pb-3">
+        <h1 className="font-display text-[27px] font-semibold tracking-[-0.025em] leading-tight text-ink">
           History
         </h1>
-        <p className="text-[12px] text-ink-faint mt-0.5">
+        <p className="text-[12px] text-ink-faint mt-1">
           Mark forgotten classes and fix mistakes.
         </p>
       </header>
 
       <section className="mb-4 mt-1" aria-label="Past days">
-        <div className="flex gap-2 overflow-x-auto px-5 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="flex gap-2 overflow-x-auto px-4 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {days.map((iso) => {
             const active = iso === selected;
             return (
@@ -390,17 +404,18 @@ export function History() {
                 onClick={() => select(iso)}
                 aria-pressed={active}
                 aria-label={prettyDay(iso)}
+                title={prettyDay(iso)}
                 className={cn(
-                  "nb-pressable nb-focusable flex flex-col items-center min-w-[52px] py-2 rounded-lg",
+                  "nb-pressable nb-focusable flex min-h-14 min-w-14 flex-shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border px-1",
                   active
-                    ? "bg-ink text-bg"
-                    : "bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted",
+                    ? "border-accent bg-accent text-accent-ink"
+                    : "border-border bg-transparent text-ink-muted hover:border-ink-faint hover:text-ink",
                 )}
               >
-                <span className="text-[10px] font-semibold uppercase tracking-wider">
-                  {weekdayLetter(iso)}
+                <span className="text-[10px] font-semibold uppercase tracking-wide">
+                  {weekdayShort(iso)}
                 </span>
-                <span className="text-[14px] font-semibold tabular-nums">
+                <span className="text-[15px] font-semibold tabular-nums leading-none">
                   {dayNumber(iso)}
                 </span>
               </button>
@@ -409,10 +424,18 @@ export function History() {
         </div>
       </section>
 
-      <section className="px-5 mb-6">
-        <h2 className="text-[11px] font-semibold text-ink-muted uppercase tracking-wider mb-3 px-0.5">
-          {prettyDay(selected)}
-        </h2>
+      <section className="px-4 mb-6">
+        <div className="mb-3 flex items-end justify-between gap-3 px-0.5">
+          <div className="min-w-0">
+            <h2 className="text-[15px] font-semibold text-ink leading-tight">
+              {prettyDay(selected)}
+            </h2>
+            <p className="text-[11px] text-ink-faint mt-0.5 tabular-nums">
+              {selected === yesterdayISO ? "Yesterday · " : ""}
+              {groups.length} session{groups.length === 1 ? "" : "s"} · {markedCount} marked
+            </p>
+          </div>
+        </div>
 
         {saveError && (
           <p role="alert" className="nb-fade text-[12px] font-medium text-danger mb-2 px-0.5">
@@ -420,20 +443,7 @@ export function History() {
           </p>
         )}
 
-        {!day ? (
-          <div
-            className="flex flex-col gap-1.5"
-            aria-busy="true"
-            aria-label="Loading sessions"
-          >
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="nb-card-static px-4 py-3">
-                <div className="h-3 w-2/5 rounded bg-surface-elevated animate-pulse mb-1.5" />
-                <div className="h-3 w-3/5 rounded bg-surface-elevated animate-pulse" />
-              </div>
-            ))}
-          </div>
-        ) : dayQuery.error ? (
+        {!day && dayQuery.error ? (
           <div className="nb-card-static px-5 py-8 text-center">
             <p className="text-[15px] font-semibold text-ink mb-1">
               Couldn&apos;t load this day.
@@ -441,10 +451,23 @@ export function History() {
             <p className="text-[13px] text-ink-faint mb-4">{dayQuery.error}</p>
             <button
               onClick={() => dayQuery.refetch()}
-              className="nb-btn nb-focusable nb-btn-primary py-2.5 px-6 text-[13px]"
+              className="nb-btn nb-focusable nb-btn-primary px-6 text-[13px]"
             >
               Retry
             </button>
+          </div>
+        ) : !day ? (
+          <div
+            className="nb-card-static nb-divide overflow-hidden"
+            aria-busy="true"
+            aria-label="Loading sessions"
+          >
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="px-4 py-4">
+                <div className="h-3 w-2/5 rounded bg-surface-elevated animate-pulse mb-2" />
+                <div className="h-3 w-3/5 rounded bg-surface-elevated animate-pulse" />
+              </div>
+            ))}
           </div>
         ) : day.is_holiday ? (
           <div className="nb-card-static px-5 py-8 text-center">
@@ -466,18 +489,20 @@ export function History() {
             </p>
           </div>
         ) : (
-          <div key={selected} className="nb-fade flex flex-col gap-1.5">
+          <div key={selected} className="nb-fade">
             {day.is_override && day.effective_day && (
-              <p className="text-[12px] text-warn px-0.5 mb-1 capitalize">
+              <p className="text-[12px] text-warn px-0.5 mb-2 capitalize">
                 {day.effective_day} timetable
               </p>
             )}
-            <HistoryGroups
-              groups={groups}
-              local={local}
-              savingId={savingId}
-              onSave={handleSave}
-            />
+            <div className="nb-card-static nb-divide overflow-hidden">
+              <HistoryGroups
+                groups={groups}
+                local={local}
+                savingId={savingId}
+                onSave={handleSave}
+              />
+            </div>
           </div>
         )}
 

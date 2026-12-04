@@ -150,11 +150,11 @@ describe('theme preference', () => {
 
     applyTheme('light');
     expect(document.documentElement.dataset.theme).toBe('light');
-    expect(meta.getAttribute('content')).toBe('#F4F2ED');
+    expect(meta.getAttribute('content')).toBe('#F4F3EF');
 
     applyTheme('dark');
     expect(document.documentElement.dataset.theme).toBe('dark');
-    expect(meta.getAttribute('content')).toBe('#0E0E10');
+    expect(meta.getAttribute('content')).toBe('#101113');
   });
 
   it('system mode follows OS changes live', () => {

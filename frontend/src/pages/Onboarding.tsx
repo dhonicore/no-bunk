@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
+import { Check } from "lucide-react";
 import { useAuth } from "../lib/auth";
 import {
   fetchScheduledCounts,
@@ -50,7 +51,7 @@ function overallPct(baseline: BaselineSubject[]): string {
     if (!Number.isNaN(p)) present += p;
     total += s.scheduled_count;
   }
-  if (total === 0) return "NO CLASSES";
+  if (total === 0) return "—";
   return `${((present / total) * 100).toFixed(1)}%`;
 }
 
@@ -219,22 +220,29 @@ export function Onboarding() {
     }
   }, [baseline, profile, completeOnboarding, refreshProfile, navigate]);
 
-  const progress = ((step - 1) / 3) * 100;
+  const progress = (step / 3) * 100;
 
   return (
     <div className="min-h-dvh bg-bg flex flex-col">
-      <div className="px-5 py-3 flex items-center justify-between">
-        <span className="text-[14px] font-bold tracking-tight text-ink">
+      <div className="px-4 pt-4 pb-3 flex items-center justify-between">
+        <span className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink">
           NoBunk
         </span>
-        <span className="text-[12px] text-ink-muted">
-          {step} / 3
+        <span className="text-[12px] font-medium text-ink-muted tabular-nums">
+          Step {step} of 3
         </span>
       </div>
 
-      <div className="h-[2px] bg-surface-elevated">
+      <div
+        className="h-1 bg-surface-elevated"
+        role="progressbar"
+        aria-label="Onboarding progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(progress)}
+      >
         <div
-          className="h-full bg-ink transition-all duration-300"
+          className="h-full rounded-r-full bg-accent transition-[width] duration-250 ease-out"
           style={{ width: `${progress}%` }}
         />
       </div>
@@ -288,19 +296,19 @@ function ProfileStep({
   error: string | null;
 }) {
   return (
-    <div className="flex-1 flex flex-col px-5 sm:px-8 py-8 max-w-lg mx-auto w-full animate-in">
-      <h1 className="text-[28px] sm:text-[32px] font-bold tracking-[-0.03em] text-ink mb-1">
-        Profile
+    <div className="flex-1 flex flex-col px-4 sm:px-8 py-7 max-w-lg mx-auto w-full animate-in">
+      <h1 className="font-display text-[29px] sm:text-[32px] font-semibold tracking-[-0.03em] text-ink mb-1.5">
+        Set up your profile
       </h1>
-      <p className="text-[14px] text-ink-muted mb-8">
-        Tell us about yourself.
+      <p className="text-[14px] text-ink-muted leading-relaxed mb-7">
+        A few details so your timetable and targets are right.
       </p>
 
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-4">
         <div>
           <label
             htmlFor="ob-name"
-            className="block text-[11px] font-semibold text-ink-muted uppercase tracking-wider mb-1.5"
+            className="block text-[11px] font-semibold text-ink-muted uppercase tracking-[0.08em] mb-1.5"
           >
             Name
           </label>
@@ -310,7 +318,7 @@ function ProfileStep({
             autoComplete="name"
             value={profile.name}
             onChange={(e) => onChange("name", e.target.value)}
-            className="nb-input text-[15px] font-medium"
+            className="nb-input"
             placeholder="Your name"
           />
         </div>
@@ -319,7 +327,7 @@ function ProfileStep({
           <div>
             <label
               htmlFor="ob-section"
-              className="block text-[11px] font-semibold text-ink-muted uppercase tracking-wider mb-1.5"
+              className="block text-[11px] font-semibold text-ink-muted uppercase tracking-[0.08em] mb-1.5"
             >
               Section
             </label>
@@ -327,7 +335,7 @@ function ProfileStep({
               id="ob-section"
               value={profile.section}
               onChange={(e) => onChange("section", e.target.value)}
-              className="nb-input text-[15px] font-medium"
+              className="nb-input"
             >
               <option>A</option>
             </select>
@@ -335,7 +343,7 @@ function ProfileStep({
           <div>
             <label
               htmlFor="ob-batch"
-              className="block text-[11px] font-semibold text-ink-muted uppercase tracking-wider mb-1.5"
+              className="block text-[11px] font-semibold text-ink-muted uppercase tracking-[0.08em] mb-1.5"
             >
               Batch
             </label>
@@ -343,7 +351,7 @@ function ProfileStep({
               id="ob-batch"
               value={profile.batch}
               onChange={(e) => onChange("batch", e.target.value)}
-              className="nb-input text-[15px] font-medium"
+              className="nb-input"
             >
               <option>A1</option>
               <option>A2</option>
@@ -353,27 +361,28 @@ function ProfileStep({
         </div>
 
         <div>
-          <label className="block text-[11px] font-semibold text-ink-muted uppercase tracking-wider mb-1.5">
-            Attendance Target
+          <label className="block text-[11px] font-semibold text-ink-muted uppercase tracking-[0.08em] mb-1.5">
+            Attendance goal
           </label>
-          <div className="flex gap-2">
+          <div className="grid grid-cols-3 gap-2">
             {[75, 80, 85].map((t) => (
               <button
                 key={t}
+                type="button"
                 onClick={() => onChange("attendanceTarget", t)}
                 aria-pressed={profile.attendanceTarget === t}
                 className={
                   profile.attendanceTarget === t
-                    ? "nb-pressable nb-focusable flex-1 py-2.5 text-[13px] font-semibold rounded-lg bg-ink text-bg"
-                    : "nb-pressable nb-focusable flex-1 py-2.5 text-[13px] font-semibold rounded-lg bg-transparent border border-border text-ink-muted hover:text-ink hover:border-ink-muted"
+                    ? "nb-pressable nb-focusable min-h-11 rounded-xl border border-accent bg-accent px-2 text-[13px] font-semibold text-accent-ink tabular-nums"
+                    : "nb-pressable nb-focusable min-h-11 rounded-xl border border-border bg-transparent px-2 text-[13px] font-semibold text-ink-muted hover:border-ink-faint hover:text-ink tabular-nums"
                 }
               >
                 {t}%
               </button>
             ))}
           </div>
-          <p className="text-[12px] text-ink-faint mt-1.5">
-            You can change this later.
+          <p className="text-[12px] text-ink-faint mt-2">
+            This is your planning goal. The phase requirement still applies.
           </p>
         </div>
       </div>
@@ -385,7 +394,7 @@ function ProfileStep({
         <button
           onClick={onContinue}
           disabled={loading}
-          className="nb-btn nb-focusable nb-btn-primary w-full py-3.5 text-[14px] font-bold disabled:opacity-40 disabled:pointer-events-none"
+          className="nb-btn nb-focusable nb-btn-primary w-full text-[14px] font-bold disabled:opacity-40 disabled:pointer-events-none"
         >
           {loading ? "Saving…" : "Continue"}
         </button>
@@ -410,37 +419,58 @@ function AttendanceStep({
   onContinue: () => void;
 }) {
   const validationError = validateBaseline(baseline);
-  const summary = overallPct(baseline);
   const done = completedCount(baseline);
   const total = baseline.length;
   const canContinue = !validationError && done === total && total > 0;
+  // Only show a headline percentage once every subject is entered. A
+  // partial sum would silently count blank fields as zero and understate
+  // the student's real attendance.
+  const summary = canContinue ? overallPct(baseline) : "—";
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden animate-in">
-      <div className="px-5 sm:px-8 pt-8 pb-4">
-        <h1 className="text-[28px] sm:text-[32px] font-bold tracking-[-0.03em] text-ink mb-1">
-          Sync your attendance
+      <div className="px-4 sm:px-8 pt-6 pb-4">
+        <h1 className="font-display text-[29px] sm:text-[32px] font-semibold tracking-[-0.03em] text-ink mb-1.5">
+          Attendance so far
         </h1>
-        <p className="text-[14px] text-ink-muted mb-5">
-          Tell us how many classes you attended so far.
+        <p className="text-[14px] text-ink-muted leading-relaxed mb-5">
+          Enter how many classes you&apos;ve attended in each subject. We&apos;ll calculate the rest.
         </p>
 
-        <div className="flex items-center justify-between">
-          <div className="nb-card-static px-5 py-3 flex items-center gap-3">
-            <span className="text-[11px] font-semibold text-ink-muted uppercase tracking-wider">
-              Overall
-            </span>
-            <span className="text-[20px] sm:text-[24px] font-bold tracking-[-0.02em] text-ink">
-              {summary}
-            </span>
+        <div className="nb-card-static px-4 py-3">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="text-[10px] font-semibold text-ink-faint uppercase tracking-[0.08em]">
+                Overall
+              </div>
+              <div className="mt-0.5 font-display text-[24px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
+                {summary}
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="text-[12px] font-medium text-ink-muted tabular-nums">
+                {done} / {total}
+              </div>
+              <div className="text-[11px] text-ink-faint">subjects entered</div>
+            </div>
           </div>
-          <span className="text-[12px] font-medium text-ink-muted">
-            {done} / {total}
-          </span>
+          <div
+            className="nb-progress mt-3"
+            role="progressbar"
+            aria-label="Subjects entered"
+            aria-valuemin={0}
+            aria-valuemax={total || 1}
+            aria-valuenow={done}
+          >
+            <div
+              className="nb-progress-fill"
+              style={{ width: `${total > 0 ? (done / total) * 100 : 0}%` }}
+            />
+          </div>
         </div>
 
         {(error || validationError) && (
-          <div className="mt-3 px-4 py-2.5 bg-danger/10 rounded-lg">
+          <div className="mt-3 rounded-xl bg-danger-dim px-4 py-2.5">
             <p className="text-[12px] font-semibold text-danger">
               {error || validationError}
             </p>
@@ -448,36 +478,32 @@ function AttendanceStep({
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto px-5 sm:px-8 pb-4">
+      <div className="flex-1 overflow-y-auto px-4 sm:px-8 pb-4">
         <div className="max-w-lg mx-auto w-full">
           {loading ? (
             <div className="nb-card-static px-5 py-12 text-center">
               <p className="text-[14px] font-medium text-ink-faint animate-pulse">
-                Calculating your schedule...
+                Calculating your schedule…
               </p>
             </div>
           ) : (
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col gap-2">
               {baseline.map((s, i) => {
                 const pct = pctLabel(s.present, s.scheduled_count);
                 const noClasses = s.scheduled_count === 0;
                 const filled = s.present !== "";
+                const over = filled && parseInt(s.present, 10) > s.scheduled_count;
 
                 return (
-                  <div
-                    key={s.subject_id}
-                    className="bg-surface rounded-lg px-4 py-3"
-                  >
-                    <div className="flex items-center justify-between gap-3">
+                  <div key={s.subject_id} className="nb-card-static px-4 py-3">
+                    <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-baseline gap-2">
-                          <span className="text-[14px] font-medium text-ink truncate">
+                          <span className="text-[14px] font-semibold text-ink leading-snug">
                             {s.name}
                           </span>
                           {s.is_lab && (
-                            <span className="nb-badge nb-badge-warn text-[9px] px-1.5 py-0.5">
-                              LAB
-                            </span>
+                            <span className="text-[10px] font-medium text-ink-faint">Lab</span>
                           )}
                         </div>
                         <p className="text-[12px] text-ink-faint mt-0.5">
@@ -486,54 +512,48 @@ function AttendanceStep({
                             : `${s.scheduled_count} class${s.scheduled_count !== 1 ? "es" : ""} scheduled`}
                         </p>
                       </div>
-
-                      <div className="flex items-center gap-2 flex-shrink-0">
-                        {noClasses ? (
-                          <span className="text-[13px] text-ink-faint w-20 text-center">
-                            —
-                          </span>
-                        ) : (
-                          <>
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-[12px] text-ink-muted">
-                                Present:
-                              </span>
-                              <input
-                                type="number"
-                                inputMode="numeric"
-                                min={0}
-                                max={s.scheduled_count}
-                                value={s.present}
-                                onChange={(e) => {
-                                  const v = e.target.value;
-                                  if (
-                                    v === "" ||
-                                    (!v.includes("-") && Number(v) >= 0)
-                                  ) {
-                                    onChange(i, v);
-                                  }
-                                }}
-                                className="nb-input py-1.5 px-2 w-16 text-[14px] text-center font-semibold tabular-nums"
-                                placeholder="0"
-                                aria-label={`${s.name} present classes`}
-                              />
-                            </div>
-                            <span
-                              className={`text-[13px] font-semibold w-14 text-right ${
-                                pct === ""
-                                  ? "text-ink-faint"
-                                  : filled &&
-                                    parseInt(s.present, 10) > s.scheduled_count
-                                    ? "text-danger"
-                                    : "text-ink"
-                              }`}
-                            >
-                              {pct || "—"}
-                            </span>
-                          </>
-                        )}
-                      </div>
+                      {filled && !noClasses && (
+                        <span
+                          className={`text-[13px] font-semibold tabular-nums ${
+                            over ? "text-danger" : "text-ink-muted"
+                          }`}
+                        >
+                          {pct}
+                        </span>
+                      )}
                     </div>
+
+                    {!noClasses && (
+                      <div className="mt-3 flex items-center gap-2">
+                        <label
+                          htmlFor={`ob-present-${s.subject_id}`}
+                          className="text-[12px] font-medium text-ink-muted"
+                        >
+                          Attended
+                        </label>
+                        <input
+                          id={`ob-present-${s.subject_id}`}
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          max={s.scheduled_count}
+                          value={s.present}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            if (v === "" || (!v.includes("-") && Number(v) >= 0)) {
+                              onChange(i, v);
+                            }
+                          }}
+                          className="nb-input w-20 px-2 text-center font-semibold tabular-nums"
+                          placeholder="0"
+                          aria-label={`${s.name} present classes`}
+                        />
+                        <span className="text-[12px] text-ink-faint tabular-nums">
+                          of {s.scheduled_count}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -542,18 +562,18 @@ function AttendanceStep({
         </div>
       </div>
 
-      <div className="border-t border-border bg-surface px-5 sm:px-8 py-4">
-        <div className="max-w-lg mx-auto w-full flex gap-3">
+      <div className="border-t border-border bg-surface px-4 sm:px-8 py-3">
+        <div className="max-w-lg mx-auto w-full flex gap-2">
           <button
             onClick={onBack}
-            className="nb-btn nb-focusable flex-1 py-3 text-[13px]"
+            className="nb-btn nb-focusable nb-btn-secondary flex-1 text-[13px]"
           >
             Back
           </button>
           <button
             onClick={onContinue}
             disabled={!canContinue}
-            className="nb-btn nb-focusable nb-btn-primary flex-1 py-3.5 text-[14px] font-bold disabled:opacity-40 disabled:pointer-events-none"
+            className="nb-btn nb-focusable nb-btn-primary flex-[1.4] text-[14px] font-bold disabled:opacity-40 disabled:pointer-events-none"
           >
             Continue
           </button>
@@ -586,63 +606,58 @@ function ReadyStep({
   );
 
   return (
-    <div className="flex-1 flex flex-col px-5 sm:px-8 py-8 max-w-lg mx-auto w-full animate-in">
-      <h1 className="text-[28px] sm:text-[32px] font-bold tracking-[-0.03em] text-ink mb-1">
+    <div className="flex-1 flex flex-col px-4 sm:px-8 py-7 max-w-lg mx-auto w-full animate-in">
+      <div className="grid h-10 w-10 place-items-center rounded-full bg-accent-dim text-accent mb-5">
+        <Check size={20} strokeWidth={2.5} aria-hidden="true" />
+      </div>
+      <h1 className="font-display text-[29px] sm:text-[32px] font-semibold tracking-[-0.03em] text-ink mb-1.5">
         You&apos;re ready.
       </h1>
-      <p className="text-[14px] text-ink-muted mb-8">
-        Your attendance baseline is set.
+      <p className="text-[14px] text-ink-muted leading-relaxed mb-7">
+        Check your baseline before we start. You can correct any day later in History.
       </p>
 
-      <div className="flex flex-col gap-3 mb-8">
-        <div className="nb-card-static px-5 py-4 flex items-center justify-between">
-          <span className="text-[12px] font-semibold text-ink-muted uppercase tracking-wider">
-            Baseline
-          </span>
-          <span className="text-[24px] font-bold tracking-[-0.02em] text-ink">
+      <div className="nb-card-static nb-divide overflow-hidden mb-5">
+        <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+          <span className="text-[12px] font-medium text-ink-muted">Baseline attendance</span>
+          <span className="font-display text-[22px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
             {summary}
           </span>
         </div>
-        <div className="nb-card-static px-5 py-4 flex items-center justify-between">
-          <span className="text-[12px] font-semibold text-ink-muted uppercase tracking-wider">
-            Attended
-          </span>
-          <span className="text-[24px] font-bold tracking-[-0.02em] text-ink">
+        <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+          <span className="text-[12px] font-medium text-ink-muted">Classes recorded</span>
+          <span className="text-[15px] font-semibold text-ink tabular-nums">
             {totalPresent} / {totalScheduled}
           </span>
         </div>
-        <div className="nb-card-static px-5 py-4 flex items-center justify-between">
-          <span className="text-[12px] font-semibold text-ink-muted uppercase tracking-wider">
-            Target
-          </span>
-          <span className="text-[24px] font-bold tracking-[-0.02em] text-ink">
+        <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+          <span className="text-[12px] font-medium text-ink-muted">Planning goal</span>
+          <span className="text-[15px] font-semibold text-ink tabular-nums">
             {target}%
           </span>
         </div>
       </div>
 
       {error && (
-        <div className="mb-4 px-4 py-2.5 bg-danger/10 rounded-lg">
-          <p className="text-[12px] font-semibold text-danger">
-            {error}
-          </p>
+        <div className="mb-4 rounded-xl bg-danger-dim px-4 py-2.5">
+          <p className="text-[12px] font-semibold text-danger">{error}</p>
         </div>
       )}
 
-      <div className="mt-auto flex gap-3">
+      <div className="mt-auto flex gap-2 pt-6">
         <button
           onClick={onBack}
           disabled={submitting}
-          className="nb-btn nb-focusable flex-1 py-3 text-[13px] disabled:opacity-40"
+          className="nb-btn nb-focusable nb-btn-secondary flex-1 text-[13px] disabled:opacity-40"
         >
           Back
         </button>
         <button
           onClick={onFinish}
           disabled={submitting}
-          className="nb-btn nb-focusable nb-btn-primary flex-1 py-3.5 text-[14px] font-bold disabled:opacity-40 disabled:pointer-events-none"
+          className="nb-btn nb-focusable nb-btn-primary flex-[1.4] text-[14px] font-bold disabled:opacity-40 disabled:pointer-events-none"
         >
-          {submitting ? "Saving..." : "Get Started"}
+          {submitting ? "Saving…" : "Get started"}
         </button>
       </div>
     </div>

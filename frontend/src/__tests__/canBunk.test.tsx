@@ -1,7 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { TodayClassCard } from '../components/dashboard/TodayClassCard';
-import type { TodayClass, SubjectAttendance, TodayForecastClass } from '../types';
+import type {
+  TodayClass,
+  SubjectAttendance,
+  SubjectForecast,
+  TodayForecastClass,
+} from '../types';
 
 /**
  * canBunk comes from the backend engine (/api/forecast/today):
@@ -9,8 +14,8 @@ import type { TodayClass, SubjectAttendance, TodayForecastClass } from '../types
  *           : recorded === "absent"  ? false
  *           : backend can_bunk_today   (P/(C+1) >= target, exact)
  *
- * afterSkipPercentage + reason are backend-computed display values.
- * No attendance math lives in TypeScript.
+ * afterSkipPercentage, belowTarget, and reason are backend-computed display
+ * values. No attendance math lives in TypeScript.
  */
 
 function makeSubject(overrides: Partial<SubjectAttendance> = {}): SubjectAttendance {
@@ -43,7 +48,13 @@ function joinVerdict(
 
 function makeClass(
   subjectOverrides: Partial<SubjectAttendance> = {},
-  backend: Partial<Pick<TodayForecastClass, 'can_bunk_today' | 'recorded_status' | 'after_skip_percentage' | 'reason'>> = {},
+  backend: Partial<
+    Pick<
+      TodayForecastClass,
+      'can_bunk_today' | 'recorded_status' | 'after_skip_percentage' | 'reason' | 'below_target'
+    >
+  > = {},
+  forecast: SubjectForecast | null = null,
 ): TodayClass {
   const subject = makeSubject(subjectOverrides);
   const { canBunk, recordedStatus } = joinVerdict({
@@ -60,6 +71,33 @@ function makeClass(
     recordedStatus,
     afterSkipPercentage: backend.after_skip_percentage ?? 0,
     bunkReason: backend.reason ?? '',
+    belowTarget: backend.below_target,
+    forecast,
+  };
+}
+
+function makeForecast(overrides: Partial<SubjectForecast> = {}): SubjectForecast {
+  return {
+    subject_id: 'subj-1',
+    name: 'DSA',
+    is_lab: false,
+    present: 96,
+    conducted: 113,
+    current_percentage: 85,
+    status: 'danger',
+    has_data: true,
+    remaining_classes: 20,
+    max_future_absences: 0,
+    required_remaining_attendance: 3,
+    attainable: true,
+    best_final_percentage: 88,
+    worst_final_percentage: 72,
+    final_percentage_if_using_budget: 85,
+    can_bunk_today: false,
+    after_skip_percentage: 84.2,
+    below_target: true,
+    next_class: null,
+    ...overrides,
   };
 }
 
@@ -120,62 +158,105 @@ describe('TodayClassCard rendering', () => {
     );
   }
 
-  it('shows decision message (bunkReason) and present/absent buttons when not recorded', () => {
+  it('shows Safe to miss with projected attendance and actions when not recorded', () => {
     const cls = makeClass(
-      { attended: 18, total: 20, safeBunks: 1 },
+      { attended: 18, total: 20, percentage: 90, safeBunks: 1 },
       { can_bunk_today: true, after_skip_percentage: 85.7, reason: 'Skipping drops to 85.7% (target 85%)' },
     );
     renderCard(cls);
-    expect(screen.getByText('Skipping drops to 85.7% (target 85%)')).toBeInTheDocument();
+    expect(screen.getByText('Safe to miss')).toBeInTheDocument();
+    expect(
+      screen.getByText('Still 85.7% after this class — above your 85% goal.'),
+    ).toBeInTheDocument();
     expect(screen.getByText('Present')).toBeInTheDocument();
     expect(screen.getByText('Absent')).toBeInTheDocument();
   });
 
-  it('shows danger decision message when backend says unsafe', () => {
+  it('shows Attend with the backend projected reason when unsafe', () => {
     const cls = makeClass(
-      { attended: 18, total: 21, safeBunks: 0 },
+      { attended: 18, total: 21, percentage: 85.7, safeBunks: 0 },
       { can_bunk_today: false, after_skip_percentage: 81.8, reason: 'Skipping drops to 81.8% — below target 85%' },
     );
     renderCard(cls);
+    expect(screen.getByText('Attend')).toBeInTheDocument();
     expect(screen.getByText('Skipping drops to 81.8% — below target 85%')).toBeInTheDocument();
   });
 
-  it('shows recorded badge when present', () => {
+  it('shows Recovering when the exact backend flag says below goal', () => {
     const cls = makeClass(
-      { attended: 18, total: 20, safeBunks: 1 },
+      { attended: 96, total: 113, percentage: 85, safeBunks: 0 },
+      {
+        can_bunk_today: false,
+        after_skip_percentage: 84.2,
+        reason: 'Skipping drops to 84.2% — below target 85%',
+        below_target: true,
+      },
+      makeForecast(),
+    );
+    const { container } = renderCard(cls);
+    expect(screen.getByText('Recovering')).toBeInTheDocument();
+    expect(
+      screen.getByText('Attend 3 of 20 remaining classes to get back to 85%.'),
+    ).toBeInTheDocument();
+    expect(container.querySelector('.nb-card-warn')).not.toBeNull();
+  });
+
+  it('never shows Safe to miss when there is no attendance data', () => {
+    const cls = makeClass(
+      { attended: 0, total: 0, percentage: 0, safeBunks: 0 },
+      { can_bunk_today: true, after_skip_percentage: 0, reason: '' },
+    );
+    const { container } = renderCard(cls);
+    expect(screen.getByText('Attend')).toBeInTheDocument();
+    expect(screen.queryByText('Safe to miss')).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'No attendance recorded yet. Mark this class to start tracking.',
+      ),
+    ).toBeInTheDocument();
+    expect(container.querySelector('.nb-card-safe')).toBeNull();
+  });
+
+  it('shows recorded row when present', () => {
+    const cls = makeClass(
+      { attended: 18, total: 20, percentage: 90, safeBunks: 1 },
       { can_bunk_today: true, recorded_status: 'present' },
     );
     renderCard(cls);
-    expect(screen.getByText('Present today')).toBeInTheDocument();
-    expect(screen.queryByText('Absent today')).not.toBeInTheDocument();
+    expect(screen.getByText('Present')).toBeInTheDocument();
+    expect(screen.queryByText('Absent')).not.toBeInTheDocument();
   });
 
-  it('shows recorded badge when absent', () => {
+  it('shows recorded row when absent', () => {
     const cls = makeClass(
-      { attended: 18, total: 20, safeBunks: 1 },
+      { attended: 18, total: 20, percentage: 90, safeBunks: 1 },
       { can_bunk_today: true, recorded_status: 'absent' },
     );
     renderCard(cls);
-    expect(screen.getByText('Absent today')).toBeInTheDocument();
-    expect(screen.queryByText('Present today')).not.toBeInTheDocument();
+    expect(screen.getByText('Absent')).toBeInTheDocument();
+    expect(screen.queryByText('Present')).not.toBeInTheDocument();
   });
 
-  it('shows default message when no reason provided', () => {
+  it('shows the no-data explanation instead of a fabricated reason', () => {
     const cls = makeClass(
       { attended: 0, total: 0, safeBunks: 0 },
       { can_bunk_today: false, reason: '' },
     );
     renderCard(cls);
-    expect(screen.getByText('You need to attend this class')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'No attendance recorded yet. Mark this class to start tracking.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('recorded verdict is static without an undo handler', () => {
     const cls = makeClass(
-      { attended: 18, total: 20, safeBunks: 1 },
+      { attended: 18, total: 20, percentage: 90, safeBunks: 1 },
       { can_bunk_today: true, recorded_status: 'present' },
     );
     renderCard(cls);
-    expect(screen.getByText('Present today')).toBeInTheDocument();
+    expect(screen.getByText('Present')).toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: /Undo/ }),
     ).not.toBeInTheDocument();
@@ -184,7 +265,7 @@ describe('TodayClassCard rendering', () => {
   it('recorded verdict is tappable to undo when a handler is provided', () => {
     const onUndo = vi.fn();
     const cls = makeClass(
-      { attended: 18, total: 20, safeBunks: 1 },
+      { attended: 18, total: 20, percentage: 90, safeBunks: 1 },
       { can_bunk_today: true, recorded_status: 'present' },
     );
     render(
@@ -199,7 +280,7 @@ describe('TodayClassCard rendering', () => {
     const undo = screen.getByRole('button', {
       name: 'Undo present marking for DSA',
     });
-    expect(screen.getByText('Present today')).toBeInTheDocument();
+    expect(screen.getByText('Present')).toBeInTheDocument();
     fireEvent.click(undo);
     expect(onUndo).toHaveBeenCalledTimes(1);
     expect(onUndo).toHaveBeenCalledWith('subj-1');
@@ -208,7 +289,7 @@ describe('TodayClassCard rendering', () => {
   it('undo affordance is absent while unrecorded', () => {
     const onUndo = vi.fn();
     const cls = makeClass(
-      { attended: 18, total: 20, safeBunks: 1 },
+      { attended: 18, total: 20, percentage: 90, safeBunks: 1 },
       { can_bunk_today: true },
     );
     render(
@@ -227,19 +308,18 @@ describe('TodayClassCard rendering', () => {
     expect(screen.getByText('Absent')).toBeInTheDocument();
   });
 
-  it('borderline subject with a safe verdict gets amber treatment, not green', () => {
+  it('a safe verdict is green even when the phase status is borderline', () => {
     const cls = makeClass(
       { attended: 18, total: 20, percentage: 90, safeBunks: 1, status: 'borderline' },
       { can_bunk_today: true, after_skip_percentage: 85.7, reason: 'Skipping drops to 85.7% (target 85%)' },
     );
     const { container } = renderCard(cls);
-    expect(container.querySelector('.nb-card-warn')).not.toBeNull();
-    expect(container.querySelector('.nb-card-safe')).toBeNull();
-    expect(screen.getByText('Borderline')).toBeInTheDocument();
-    expect(screen.getByText('Skipping drops to 85.7% (target 85%)')).toBeInTheDocument();
+    expect(container.querySelector('.nb-card-safe')).not.toBeNull();
+    expect(container.querySelector('.nb-card-warn')).toBeNull();
+    expect(screen.getByText('Safe to miss')).toBeInTheDocument();
   });
 
-  it('borderline subject with an unsafe verdict stays red', () => {
+  it('an unsafe verdict stays red even when the phase status is borderline', () => {
     const cls = makeClass(
       { attended: 18, total: 21, percentage: 85.7, safeBunks: 0, status: 'borderline' },
       { can_bunk_today: false, after_skip_percentage: 81.8, reason: 'Skipping drops to 81.8% — below target 85%' },
@@ -247,17 +327,17 @@ describe('TodayClassCard rendering', () => {
     const { container } = renderCard(cls);
     expect(container.querySelector('.nb-card-danger')).not.toBeNull();
     expect(container.querySelector('.nb-card-warn')).toBeNull();
-    expect(screen.queryByText('Borderline')).not.toBeInTheDocument();
+    expect(screen.getByText('Attend')).toBeInTheDocument();
   });
 
-  it('recorded borderline subject keeps its record state, not amber', () => {
+  it('recorded borderline subject keeps its record state, not a verdict tint', () => {
     const cls = makeClass(
       { attended: 18, total: 20, percentage: 90, safeBunks: 1, status: 'borderline' },
       { can_bunk_today: true, recorded_status: 'present' },
     );
     const { container } = renderCard(cls);
     expect(container.querySelector('.nb-card-warn')).toBeNull();
-    expect(screen.getByText('Present today')).toBeInTheDocument();
-    expect(screen.queryByText('Borderline')).not.toBeInTheDocument();
+    expect(screen.getByText('Present')).toBeInTheDocument();
+    expect(screen.queryByText('Safe to miss')).not.toBeInTheDocument();
   });
 });

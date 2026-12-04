@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Timetable } from '../pages/Timetable';
 import { UpcomingSchedule } from '../components/dashboard/UpcomingSchedule';
@@ -228,7 +228,7 @@ describe('UpcomingSchedule (date-resolved)', () => {
   });
 });
 
-describe('SubjectsOverview forecast label', () => {
+describe('SubjectsOverview forecast semantics', () => {
   function makeSubject(overrides: Partial<SubjectForecast>): SubjectForecast {
     return {
       subject_id: 'ddco',
@@ -238,6 +238,7 @@ describe('SubjectsOverview forecast label', () => {
       conducted: 20,
       current_percentage: 50,
       status: 'danger',
+      planning_target: 85,
       has_data: true,
       remaining_classes: 42,
       max_future_absences: 0,
@@ -248,62 +249,139 @@ describe('SubjectsOverview forecast label', () => {
       final_percentage_if_using_budget: 75,
       can_bunk_today: false,
       after_skip_percentage: 47.6,
+      below_target: true,
       next_class: null,
       ...overrides,
     };
   }
 
-  it('shows "remaining semester classes" in the danger-attainable label', () => {
+  function expand(name = 'DDCO') {
+    fireEvent.click(screen.getByRole('button', { name: `${name} details` }));
+  }
+
+  it('shows remaining-to-goal, never a combined bunk budget, when recovering', () => {
     render(<SubjectsOverview subjects={[makeSubject({})]} />);
-    expect(screen.getByText(/Attend 37 of 42 remaining semester classes/)).toBeInTheDocument();
+    expand();
+    expect(screen.getByText('37 of 42 to reach goal')).toBeInTheDocument();
+    expect(screen.getByText('Remaining to goal')).toBeInTheDocument();
+    expect(screen.queryByText(/Can miss/)).not.toBeInTheDocument();
   });
 
-  it('does not show "remaining semester classes" when subject is safe', () => {
-    render(<SubjectsOverview subjects={[makeSubject({ status: 'safe', max_future_absences: 5 })]} />);
-    expect(screen.getByText('Can miss 5 more')).toBeInTheDocument();
-    expect(screen.queryByText(/remaining semester classes/)).not.toBeInTheDocument();
-  });
-
-  it('shows "Target out of reach" when attainable is false', () => {
-    render(<SubjectsOverview subjects={[makeSubject({ attainable: false })]} />);
-    expect(screen.getByText('Target out of reach')).toBeInTheDocument();
-    expect(screen.queryByText(/remaining semester classes/)).not.toBeInTheDocument();
-  });
-
-  it('borderline subjects get an explicit amber label, never the safe line', () => {
-    render(
-      <SubjectsOverview
-        subjects={[makeSubject({ status: 'borderline', max_future_absences: 2 })]}
-      />,
-    );
-    const label = screen.getByText('Borderline · Can miss 2 more');
-    expect(label).toBeInTheDocument();
-    expect(label.className).toMatch('text-warn');
-    expect(screen.queryByText('Can miss 2 more')).not.toBeInTheDocument();
-  });
-
-  it('borderline subjects with no budget left say so explicitly', () => {
-    render(
-      <SubjectsOverview subjects={[makeSubject({ status: 'borderline', max_future_absences: 0 })]} />,
-    );
-    expect(screen.getByText('Borderline · No absences left')).toBeInTheDocument();
-  });
-
-  it('orders danger before borderline before safe, alphabetical within groups', () => {
+  it('shows the semester allowance only when above goal', () => {
     render(
       <SubjectsOverview
         subjects={[
-          makeSubject({ subject_id: 'z', name: 'ZebraSafe', status: 'safe', max_future_absences: 3 }),
-          makeSubject({ subject_id: 'a', name: 'AppleDanger', status: 'danger' }),
-          makeSubject({ subject_id: 'm', name: 'MangoBorderline', status: 'borderline', max_future_absences: 1 }),
-          makeSubject({ subject_id: 'b', name: 'AvocadoDanger', status: 'danger' }),
+          makeSubject({
+            status: 'safe',
+            below_target: false,
+            can_bunk_today: true,
+            max_future_absences: 5,
+            next_class: {
+              date: '2026-09-22',
+              start_time: '10:00',
+              end_time: '11:00',
+              room: 'Room 301',
+            },
+          }),
+        ]}
+      />,
+    );
+    expand();
+    expect(screen.getByText('Can miss 5 of 42')).toBeInTheDocument();
+    expect(screen.getByText('Semester allowance')).toBeInTheDocument();
+    expect(screen.queryByText(/to reach goal/)).not.toBeInTheDocument();
+  });
+
+  it('says the goal is out of reach instead of inventing a budget', () => {
+    render(<SubjectsOverview subjects={[makeSubject({ attainable: false })]} />);
+    expand();
+    expect(screen.getByText('Goal out of reach')).toBeInTheDocument();
+    expect(screen.queryByText(/Can miss/)).not.toBeInTheDocument();
+  });
+
+  it('never offers safe-to-miss without an upcoming class', () => {
+    render(
+      <SubjectsOverview
+        subjects={[
+          makeSubject({
+            below_target: false,
+            can_bunk_today: true,
+            next_class: null,
+          }),
+        ]}
+      />,
+    );
+    expand();
+    expect(screen.getByText('No upcoming class')).toBeInTheDocument();
+    expect(screen.queryByText('Safe to miss')).not.toBeInTheDocument();
+    expect(screen.queryByText(/if missed/)).not.toBeInTheDocument();
+  });
+
+  it('shows safe-to-miss only when a next class exists', () => {
+    render(
+      <SubjectsOverview
+        subjects={[
+          makeSubject({
+            below_target: false,
+            can_bunk_today: true,
+            next_class: {
+              date: '2026-09-22',
+              start_time: '10:00',
+              end_time: '11:00',
+              room: 'Room 301',
+            },
+          }),
+        ]}
+      />,
+    );
+    expand();
+    expect(screen.getByText('Safe to miss')).toBeInTheDocument();
+    expect(screen.getByText('47.6% if missed')).toBeInTheDocument();
+  });
+
+  it('orders near-goal/recovering before safe; alphabetical within groups', () => {
+    render(
+      <SubjectsOverview
+        subjects={[
+          makeSubject({
+            subject_id: 'z',
+            name: 'ZebraSafe',
+            status: 'safe',
+            below_target: false,
+            can_bunk_today: true,
+            max_future_absences: 3,
+          }),
+          makeSubject({
+            subject_id: 'a',
+            name: 'AppleAttend',
+            status: 'danger',
+            below_target: false,
+            can_bunk_today: false,
+          }),
+          makeSubject({
+            subject_id: 'm',
+            name: 'MangoRecovering',
+            status: 'borderline',
+            below_target: true,
+            attainable: true,
+          }),
+          makeSubject({
+            subject_id: 'b',
+            name: 'AvocadoAttend',
+            status: 'danger',
+            below_target: false,
+            can_bunk_today: false,
+          }),
         ]}
       />,
     );
     const text = document.body.textContent ?? '';
-    const order = ['AppleDanger', 'AvocadoDanger', 'MangoBorderline', 'ZebraSafe'].map((n) =>
-      text.indexOf(n),
-    );
+    const order = [
+      'AppleAttend',
+      'AvocadoAttend',
+      'MangoRecovering',
+      'ZebraSafe',
+    ].map((n) => text.indexOf(n));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((x, y) => x - y)).toEqual(order);
   });

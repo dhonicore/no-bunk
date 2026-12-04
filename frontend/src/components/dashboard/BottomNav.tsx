@@ -2,35 +2,43 @@ import { NavLink } from "react-router-dom";
 import { Home, CalendarDays, History, User } from "lucide-react";
 import { cn } from "../../lib/utils";
 
-const linkClass = ({ isActive }: { isActive: boolean }) =>
-  cn(
-    "flex flex-col items-center gap-0.5 px-4 py-1.5 rounded-lg",
-    "nb-pressable nb-focusable",
-    // Active tab gets a filled pill, not just brighter text: the previous
-    // ink-vs-faint distinction relied on a contrast-failing gray.
-    isActive ? "text-ink bg-surface-elevated" : "text-ink-faint"
-  );
+const tabs = [
+  { to: "/dashboard", label: "Home", Icon: Home },
+  { to: "/timetable", label: "Timetable", Icon: CalendarDays },
+  { to: "/history", label: "History", Icon: History },
+  { to: "/profile", label: "Profile", Icon: User },
+] as const;
 
 export function BottomNav() {
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-50 bg-nav-bg backdrop-blur-xl border-t border-border pb-[env(safe-area-inset-bottom)]">
-      <div className="max-w-lg mx-auto flex items-center justify-around px-2 py-2">
-        <NavLink to="/dashboard" className={linkClass}>
-          <Home size={20} strokeWidth={1.8} aria-hidden="true" />
-          <span className="text-[10px] font-medium tracking-wide">Home</span>
-        </NavLink>
-        <NavLink to="/timetable" className={linkClass}>
-          <CalendarDays size={20} strokeWidth={1.8} aria-hidden="true" />
-          <span className="text-[10px] font-medium tracking-wide">Timetable</span>
-        </NavLink>
-        <NavLink to="/history" className={linkClass}>
-          <History size={20} strokeWidth={1.8} aria-hidden="true" />
-          <span className="text-[10px] font-medium tracking-wide">History</span>
-        </NavLink>
-        <NavLink to="/profile" className={linkClass}>
-          <User size={20} strokeWidth={1.8} aria-hidden="true" />
-          <span className="text-[10px] font-medium tracking-wide">Profile</span>
-        </NavLink>
+    <nav className="fixed inset-x-0 bottom-0 z-50 border-t border-border bg-nav-bg pb-[env(safe-area-inset-bottom)]">
+      <div className="mx-auto grid w-full max-w-lg grid-cols-4">
+        {tabs.map(({ to, label, Icon }) => (
+          <NavLink
+            key={to}
+            to={to}
+            className={({ isActive }) =>
+              cn(
+                "nb-pressable nb-focusable relative flex min-h-14 w-full flex-col items-center justify-center gap-0.5 px-1",
+                isActive ? "text-accent" : "text-ink-faint hover:text-ink-muted",
+              )
+            }
+          >
+            {({ isActive }) => (
+              <>
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "absolute top-0 h-0.5 w-6 rounded-full bg-accent transition-opacity duration-150",
+                    isActive ? "opacity-100" : "opacity-0",
+                  )}
+                />
+                <Icon size={20} strokeWidth={1.8} aria-hidden="true" />
+                <span className="text-[10px] font-medium tracking-wide">{label}</span>
+              </>
+            )}
+          </NavLink>
+        ))}
       </div>
     </nav>
   );

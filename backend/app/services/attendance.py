@@ -48,6 +48,18 @@ def status_from_fraction(present: int, conducted: int, target_pct: float) -> str
     return "danger"
 
 
+def is_below_target(present: int, conducted: int, target_pct: float) -> bool:
+    """Exact "is current attendance below the target?" comparison.
+
+    No-data is never below target: a subject with zero held classes must not
+    be counted as recovering. Display rounding is irrelevant here — 84.96%
+    prints as 85.0% but is still below an 85% goal.
+    """
+    if conducted <= 0:
+        return False
+    return Fraction(present, conducted) < target_fraction(target_pct)
+
+
 def safe_bunks(attended: int, total: int, target_pct: float) -> int:
     """
     How many more classes can be missed while staying >= target.
@@ -569,6 +581,7 @@ def can_bunk_next(
     if not has_data:
         return {
             "has_data": False,
+            "below_target": False,
             "current_percentage": current_pct,
             "after_skip_percentage": after_skip_pct,
             "can_bunk_today": False,
@@ -578,8 +591,13 @@ def can_bunk_next(
     target_frac = target_fraction(target_pct)
     # P / (C + 1) >= T  ⟺  P >= T * (C + 1), exact.
     safe = Fraction(present, 1) >= target_frac * (conducted + 1)
+    # Exact "is the student below their planning goal right now?" — the UI
+    # uses this for the Recovering verdict. Never compare rounded display
+    # percentages: 84.96% prints as 85.0% but is still below an 85% goal.
+    below_target = is_below_target(present, conducted, target_pct)
     return {
         "has_data": True,
+        "below_target": bool(below_target),
         "current_percentage": current_pct,
         "after_skip_percentage": after_skip_pct,
         "can_bunk_today": bool(safe),

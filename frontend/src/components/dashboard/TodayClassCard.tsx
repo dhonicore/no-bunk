@@ -1,5 +1,7 @@
-import { Check, Undo2 } from "lucide-react";
+import { Check, Undo2, X } from "lucide-react";
 import { cn, formatTime } from "../../lib/utils";
+import { formatPct, useAnimatedNumber } from "../../lib/useAnimatedNumber";
+import type { VerdictTone } from "../../lib/verdict";
 import type { TodayClass } from "../../types";
 
 interface TodayClassCardProps {
@@ -14,34 +16,151 @@ interface TodayClassCardProps {
   onUndo?: (subjectId: string) => void;
 }
 
-function getDecisionMessage(classItem: TodayClass): { text: string; color: string } {
-  const { canBunk, recordedStatus, bunkReason } = classItem;
+interface Verdict {
+  label: string;
+  tone: VerdictTone;
+  explanation: string;
+}
 
-  if (recordedStatus === "present") {
-    return { text: "Present today", color: "text-safe" };
+function verdictFor(classItem: TodayClass, afterSkip: string): Verdict {
+  const { canBunk, bunkReason, forecast, subject, belowTarget } = classItem;
+  const target = formatPct(subject.target);
+  const hasData = (forecast?.has_data ?? false) || subject.total > 0;
+  const recovering =
+    belowTarget ??
+    forecast?.below_target ??
+    false;
+
+  if (!hasData) {
+    return {
+      label: "Attend",
+      tone: "muted",
+      explanation: "No attendance recorded yet. Mark this class to start tracking.",
+    };
   }
-  if (recordedStatus === "absent") {
-    return { text: "Absent today", color: "text-danger" };
+
+  if (recovering) {
+    if (forecast && !forecast.attainable) {
+      return {
+        label: "Recovering",
+        tone: "warn",
+        explanation: `The ${target}% goal is out of reach this semester — attending still protects your final percentage.`,
+      };
+    }
+    if (forecast && forecast.required_remaining_attendance > 0) {
+      return {
+        label: "Recovering",
+        tone: "warn",
+        explanation: `Attend ${forecast.required_remaining_attendance} of ${forecast.remaining_classes} remaining classes to get back to ${target}%.`,
+      };
+    }
+    return {
+      label: "Recovering",
+      tone: "warn",
+      explanation: `Below your ${target}% goal — attend to start recovering.`,
+    };
   }
 
   if (canBunk) {
-    const reason = bunkReason || "You can still reach your target";
-    return { text: reason, color: "text-safe" };
+    return {
+      label: "Safe to miss",
+      tone: "safe",
+      explanation: `Still ${afterSkip}% after this class — above your ${target}% goal.`,
+    };
   }
 
-  const reason = bunkReason || "You need to attend this class";
-  return { text: reason, color: "text-danger" };
+  return {
+    label: "Attend",
+    tone: "danger",
+    explanation:
+      bunkReason || `Missing this class drops you below your ${target}% goal.`,
+  };
 }
 
+const toneText: Record<VerdictTone, string> = {
+  safe: "text-safe",
+  warn: "text-warn",
+  danger: "text-danger",
+  muted: "text-ink-muted",
+};
+
+const toneDot: Record<VerdictTone, string> = {
+  safe: "bg-safe",
+  warn: "bg-warn",
+  danger: "bg-danger",
+  muted: "bg-ink-faint",
+};
+
+const toneCard: Record<VerdictTone, string> = {
+  safe: "nb-card-safe",
+  warn: "nb-card-warn",
+  danger: "nb-card-danger",
+  muted: "nb-card-static",
+};
+
 export function TodayClassCard({ classItem, index, isRecording, undoing = false, onRecord, onUndo }: TodayClassCardProps) {
-  const { subject, time, endTime, canBunk, recordedStatus } = classItem;
+  const { subject, time, endTime, room, recordedStatus } = classItem;
+  // The explanation must be stable: animate the big number, not the sentence.
+  const afterSkip = formatPct(classItem.afterSkipPercentage);
+  const current = formatPct(useAnimatedNumber(subject.percentage));
+  const verdict = verdictFor(classItem, afterSkip);
+  const hasData = (classItem.forecast?.has_data ?? false) || subject.total > 0;
   const isRecorded = recordedStatus !== null;
-  // Borderline subjects must not look safe while undecided: amber border,
-  // badge, and verdict — but only where green would mislead. An unsafe
-  // verdict stays red, and recorded cards keep their record state.
-  const showBorderline = !isRecorded && canBunk && subject.status === "borderline";
-  const decision = getDecisionMessage(classItem);
-  const decisionColor = showBorderline ? "text-warn" : decision.color;
+
+  // Recorded classes collapse into a single compact row. The change is
+  // immediate on tap, while the request is still in flight; failure expands
+  // the full card again with the error surfaced by Dashboard.
+  if (isRecorded) {
+    const present = recordedStatus === "present";
+    return (
+      <div className="nb-row-enter">
+        <div className="nb-card-static px-4 py-3 flex items-center gap-3">
+          <span
+            aria-hidden="true"
+            className={cn(
+              "grid h-9 w-9 flex-shrink-0 place-items-center rounded-full",
+              present ? "bg-safe-dim text-safe" : "bg-danger-dim text-danger",
+            )}
+          >
+            {present ? <Check size={16} strokeWidth={2.5} /> : <X size={16} strokeWidth={2.5} />}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[14px] font-semibold text-ink leading-tight truncate">
+              {subject.name}
+            </p>
+            <p className="text-[12px] text-ink-faint tabular-nums mt-0.5 truncate">
+              {formatTime(time)} – {formatTime(endTime)}
+              {room ? ` · ${room}` : ""}
+              <span className="text-ink-faint"> · </span>
+              <span className={present ? "text-safe" : "text-danger"}>
+                {present ? "Present" : "Absent"}
+              </span>
+              {isRecording && (
+                <>
+                  <span className="text-ink-faint"> · </span>
+                  <span role="status" className="text-ink-faint">
+                    Saving…
+                  </span>
+                </>
+              )}
+            </p>
+          </div>
+          {onUndo && (
+            <button
+              type="button"
+              onClick={() => onUndo(subject.id)}
+              disabled={isRecording}
+              aria-label={`Undo ${recordedStatus} marking for ${subject.name}`}
+              className="nb-pressable nb-focusable flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center gap-1.5 rounded-xl px-2 text-[12px] font-semibold text-ink-muted hover:bg-surface-elevated hover:text-ink disabled:opacity-40"
+            >
+              <Undo2 size={15} aria-hidden="true" />
+              Undo
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -49,100 +168,100 @@ export function TodayClassCard({ classItem, index, isRecording, undoing = false,
         "animate-in",
         index === 1 && "animate-in-delay-1",
         index === 2 && "animate-in-delay-2",
-        index === 3 && "animate-in-delay-3"
+        index === 3 && "animate-in-delay-3",
       )}
     >
-      <div className={cn(showBorderline ? "nb-card-warn" : canBunk ? "nb-card-safe" : "nb-card-danger", "transition-colors duration-200")}>
-        <div className="px-5 py-4">
-          {/* Top: Subject + Time */}
-          <div className="flex items-start justify-between gap-3 mb-3">
+      <article className={cn(toneCard[verdict.tone], "transition-colors duration-200")}>
+        <div className="px-4 py-4">
+          <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <h3 className="text-[16px] font-semibold tracking-[-0.01em] text-ink leading-tight truncate">
                 {subject.name}
               </h3>
-              <div className="text-[12px] text-ink-faint mt-0.5 tabular-nums">
-                {formatTime(time)} — {formatTime(endTime)}
-              </div>
+              <p className="text-[12px] text-ink-faint mt-1 tabular-nums truncate">
+                {formatTime(time)} – {formatTime(endTime)}
+                {room ? ` · ${room}` : ""}
+              </p>
             </div>
-            {showBorderline && (
-              <span className="nb-badge nb-badge-warn flex-shrink-0 mt-0.5">
-                Borderline
-              </span>
-            )}
+            <span
+              className={cn(
+                "flex flex-shrink-0 items-center gap-1.5 pt-0.5 text-[11px] font-semibold uppercase tracking-[0.08em]",
+                toneText[verdict.tone],
+              )}
+            >
+              <span aria-hidden="true" className={cn("h-1.5 w-1.5 rounded-full", toneDot[verdict.tone])} />
+              {verdict.label}
+            </span>
           </div>
 
-          {/* Decision message — the focal point. While saving, the tapped
-              choice shows neutrally marked as unconfirmed; only a
-              successful save earns the colored checkmark. A recorded
-              verdict is tappable to undo it (same styling, plus an
-              undo glyph and an explicit label). */}
-          {isRecording ? (
-            <div role="status" className="text-[14px] font-semibold mb-3 flex items-center gap-1.5 text-ink-faint">
-              <span className="h-1.5 w-1.5 rounded-full bg-ink-muted animate-pulse flex-shrink-0" />
-              {undoing ? "Undoing…" : `${decision.text} · Saving…`}
+          <p className={cn("mt-3 text-[13px] font-medium leading-snug", toneText[verdict.tone])}>
+            {verdict.explanation}
+          </p>
+
+          <div className="mt-4">
+            <div className="mb-2 flex items-end justify-between gap-3">
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-display text-[24px] font-semibold tracking-[-0.02em] text-ink tabular-nums leading-none">
+                  {hasData ? current : "—"}
+                  {hasData && <span className="text-[14px] text-ink-muted">%</span>}
+                </span>
+                <span className="text-[11px] text-ink-faint tabular-nums">
+                  {hasData ? `${subject.attended}/${subject.total} attended` : "No classes recorded"}
+                </span>
+              </div>
+              <span className="text-[11px] text-ink-faint tabular-nums flex-shrink-0">
+                Goal {formatPct(subject.target)}%
+              </span>
             </div>
-          ) : isRecorded && onUndo ? (
-            <button
-              type="button"
-              onClick={() => onUndo(subject.id)}
-              aria-label={`Undo ${recordedStatus} marking for ${subject.name}`}
-              className={cn("nb-pressable nb-focusable text-[14px] font-semibold mb-3 flex items-center gap-1.5", decisionColor)}
+            <div
+              className="nb-progress"
+              role="progressbar"
+              aria-label={`Current attendance in ${subject.name}`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={hasData ? Math.round(subject.percentage) : undefined}
             >
-              <Check size={15} strokeWidth={2.5} aria-hidden="true" />
-              {decision.text}
-              <Undo2 size={14} className="opacity-70" aria-hidden="true" />
-            </button>
-          ) : (
-            <div className={cn("text-[14px] font-semibold mb-3 flex items-center gap-1.5", decisionColor)}>
-              {isRecorded && <Check size={15} strokeWidth={2.5} aria-hidden="true" />}
-              {decision.text}
+              <div
+                className="nb-progress-fill"
+                style={{ width: `${hasData ? Math.min(100, Math.max(0, subject.percentage)) : 0}%` }}
+              />
+              {subject.target > 0 && subject.target <= 100 && (
+                <span
+                  aria-hidden="true"
+                  className="nb-progress-marker"
+                  style={{ left: `${subject.target}%` }}
+                />
+              )}
             </div>
+          </div>
+
+          {undoing && (
+            <p role="status" className="mt-3 flex items-center gap-1.5 text-[12px] font-medium text-ink-faint">
+              <span className="h-1.5 w-1.5 rounded-full bg-ink-muted animate-pulse" />
+              Undoing…
+            </p>
           )}
 
-          {/* Bottom: Numbers + Action. Buttons stack full-width below the
-              sm breakpoint: side-by-side overflows 320px viewports, and
-              full-width targets are easier to hit with a thumb. */}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-baseline gap-2">
-              <span className="text-[22px] font-bold tracking-[-0.02em] text-ink tabular-nums">
-                {subject.percentage}
-                <span className="text-[14px] text-ink-muted">%</span>
-              </span>
-              <span className="text-[12px] text-ink-faint tabular-nums">
-                {subject.attended}/{subject.total}
-              </span>
-            </div>
-
-            {/* While saving, the buttons stay in place (disabled) so the
-                layout never shifts and no stale bunk count is shown as
-                current; the decision line above carries the pending state. */}
-            {!isRecorded || isRecording ? (
-              <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
-                <button
-                  onClick={() => onRecord(subject.id, "present")}
-                  disabled={isRecording}
-                  className="nb-pressable nb-focusable min-w-20 px-4 py-2.5 sm:py-2 text-center text-[13px] font-semibold rounded-lg bg-safe/15 text-safe hover:bg-safe/25 disabled:opacity-40 disabled:pointer-events-none"
-                >
-                  {isRecording ? "..." : "Present"}
-                </button>
-                <button
-                  onClick={() => onRecord(subject.id, "absent")}
-                  disabled={isRecording}
-                  className="nb-pressable nb-focusable min-w-20 px-4 py-2.5 sm:py-2 text-center text-[13px] font-semibold rounded-lg bg-danger/12 text-danger hover:bg-danger/20 disabled:opacity-40 disabled:pointer-events-none"
-                >
-                  {isRecording ? "..." : "Absent"}
-                </button>
-              </div>
-            ) : (
-              <span className="text-[12px] text-ink-faint font-medium">
-                {subject.safeBunks > 0
-                  ? `${subject.safeBunks} bunk${subject.safeBunks !== 1 ? "s" : ""} left`
-                  : `${subject.attended}/${subject.total}`}
-              </span>
-            )}
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => onRecord(subject.id, "present")}
+              disabled={isRecording}
+              className="nb-pressable nb-focusable min-h-11 rounded-xl border border-safe/25 bg-safe-dim px-4 text-[13px] font-semibold text-safe hover:bg-safe/20 disabled:opacity-40 disabled:pointer-events-none"
+            >
+              Present
+            </button>
+            <button
+              type="button"
+              onClick={() => onRecord(subject.id, "absent")}
+              disabled={isRecording}
+              className="nb-pressable nb-focusable min-h-11 rounded-xl border border-danger/25 bg-danger-dim px-4 text-[13px] font-semibold text-danger hover:bg-danger/20 disabled:opacity-40 disabled:pointer-events-none"
+            >
+              Absent
+            </button>
           </div>
         </div>
-      </div>
+      </article>
     </div>
   );
 }

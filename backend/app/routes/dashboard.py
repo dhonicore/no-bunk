@@ -6,6 +6,7 @@ from app.routes.users import ensure_user_exists
 from app.services.attendance import (
     subject_attendance,
     overall_attendance,
+    is_below_target,
 )
 from app.services.semester import (
     baseline_cutoffs,
@@ -143,6 +144,9 @@ def get_dashboard(
             "subject_id": sid,
             "name": subject["name"],
             "is_lab": subject.get("is_lab", False),
+            "below_target": is_below_target(
+                stats["total_present"], stats["total_conducted"], planning_target
+            ),
             **stats,
         })
 

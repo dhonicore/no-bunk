@@ -93,6 +93,8 @@ function mapSubjectSubject(raw: Record<string, unknown>): SubjectAttendance {
     target: Number(raw.planning_target ?? 0), // user goal; status lives on the dashboard
     safeBunks: Number(raw.can_bunk ?? 0),
     status: mapStatus(String(raw.status ?? "danger")),
+    belowTarget:
+      typeof raw.below_target === "boolean" ? raw.below_target : undefined,
   };
 }
 

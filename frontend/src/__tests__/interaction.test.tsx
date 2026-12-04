@@ -90,10 +90,10 @@ function mockFetchMe() {
 }
 
 const DASH_FIXTURE = {
-  overallPercentage: 80,
+  overallPercentage: 90,
   totalConducted: 20,
-  totalPresent: 16,
-  totalBunksLeft: 0,
+  totalPresent: 18,
+  totalBunksLeft: 2,
   dangerCount: 0,
   totalSubjects: 1,
   target: 85,
@@ -104,12 +104,13 @@ const DASH_FIXTURE = {
       id: 'ddco',
       name: 'DDCO',
       code: '',
-      attended: 16,
+      attended: 18,
       total: 20,
-      percentage: 80,
+      percentage: 90,
       target: 85,
-      safeBunks: 0,
+      safeBunks: 2,
       status: 'safe',
+      belowTarget: false,
     },
   ],
   userName: '',
@@ -293,21 +294,27 @@ describe('interaction feedback', () => {
     await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Present' }));
 
-    // Immediate: optimistic choice shown neutrally as unconfirmed, and the
-    // tapped card's buttons lock while its request is in flight.
+    // Immediate: the card collapses to the optimistic present row, marked
+    // as saving, and its undo control locks while the request is in flight.
     const saving = await screen.findByRole('status');
-    expect(saving).toHaveTextContent('Present today · Saving…');
-    const savingButtons = screen.getAllByRole('button', { name: '...' });
-    expect(savingButtons).toHaveLength(2);
-    savingButtons.forEach((b) => expect(b).toBeDisabled());
+    expect(saving).toHaveTextContent('Saving…');
+    expect(screen.getByText('Present')).toBeInTheDocument();
+    const undo = screen.getByRole('button', {
+      name: 'Undo present marking for DDCO',
+    });
+    expect(undo).toBeDisabled();
     expect(vi.mocked(recordAttendance)).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('Present today')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Present' }),
+    ).not.toBeInTheDocument();
 
     resolvePost();
     await waitFor(() =>
-      expect(screen.getByText('Present today')).toBeInTheDocument(),
+      expect(screen.queryByText(/Saving…/)).not.toBeInTheDocument(),
     );
-    expect(screen.queryByText(/Saving…/)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
+    ).not.toBeDisabled();
   });
 
   it('failed save reverts the optimistic state without false success', async () => {
@@ -362,7 +369,7 @@ describe('interaction feedback', () => {
     await waitFor(() =>
       expect(screen.queryByText('Updating forecast…')).not.toBeInTheDocument(),
     );
-    expect(screen.getByText('77')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('77')).toBeInTheDocument());
     expect(document.querySelector('.opacity-60')).toBeNull();
   });
 
@@ -414,7 +421,7 @@ describe('interaction feedback', () => {
     await waitFor(() =>
       expect(screen.queryByText('Updating forecast…')).not.toBeInTheDocument(),
     );
-    expect(screen.getByText('82')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('82')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: '80%' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -450,7 +457,7 @@ describe('interaction feedback', () => {
     expect(screen.queryByText('Updating forecast…')).not.toBeInTheDocument();
   });
 
-  it('saved attendance shows a checkmark confirmation', async () => {
+  it('saved attendance collapses to a confirmed row with a checkmark', async () => {
     mockTodayFlipToPresent();
     const { container } = renderWithAuth(<Dashboard />);
 
@@ -458,9 +465,12 @@ describe('interaction feedback', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Present' }));
 
     await waitFor(() =>
-      expect(screen.getByText('Present today')).toBeInTheDocument(),
+      expect(
+        screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
+      ).toBeInTheDocument(),
     );
-    expect(container.querySelector('svg')).not.toBeNull();
+    expect(screen.getByText('Present')).toBeInTheDocument();
+    expect(container.querySelector('.lucide-check')).not.toBeNull();
   });
 
   it('plays a confirmation sound on save when enabled', async () => {
@@ -473,7 +483,11 @@ describe('interaction feedback', () => {
 
     // Primed synchronously in the gesture so the tick is audible later.
     expect(vi.mocked(primeAudio)).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
+      ).toBeInTheDocument(),
+    );
     expect(vi.mocked(playConfirm)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(vibrateTick)).toHaveBeenCalledTimes(1);
   });
@@ -485,7 +499,11 @@ describe('interaction feedback', () => {
     await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Present' }));
 
-    await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
+      ).toBeInTheDocument(),
+    );
     expect(vi.mocked(playConfirm)).not.toHaveBeenCalled();
     expect(vi.mocked(primeAudio)).not.toHaveBeenCalled();
     expect(vi.mocked(vibrateTick)).not.toHaveBeenCalled();
@@ -530,13 +548,13 @@ describe('dashboard hero status', () => {
     };
   }
 
-  it('shows danger status with the backend danger count', async () => {
+  it('shows danger status with the exact backend below-goal count', async () => {
     vi.mocked(fetchHome).mockResolvedValue({
       dashboard: dashWith(
         [
-          dashSubject({ id: 'a', name: 'A', status: 'danger' }),
-          dashSubject({ id: 'b', name: 'B', status: 'danger' }),
-          dashSubject({ id: 'c', name: 'C', status: 'safe' }),
+          dashSubject({ id: 'a', name: 'A', status: 'danger', total: 20, belowTarget: true }),
+          dashSubject({ id: 'b', name: 'B', status: 'danger', total: 20, belowTarget: true }),
+          dashSubject({ id: 'c', name: 'C', status: 'safe', total: 20, safeBunks: 1 }),
         ],
         2,
       ),
@@ -545,30 +563,62 @@ describe('dashboard hero status', () => {
     } as never);
     renderWithAuth(<Dashboard />);
 
-    await waitFor(() => expect(screen.getByText('2 below target')).toBeInTheDocument());
-    expect(screen.getByText('2 below target').className).toMatch('text-danger');
-    expect(screen.queryByText('On track')).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen.getByText('2 subjects below your 85% goal'),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByText('2 subjects below your 85% goal').className,
+    ).toMatch('text-danger');
+    expect(screen.queryByText(/On track for your/)).not.toBeInTheDocument();
   });
 
-  it('shows borderline status when nothing is in danger', async () => {
+  it('falls back to the phase requirement when an older backend omits below_target', async () => {
     vi.mocked(fetchHome).mockResolvedValue({
-      dashboard: dashWith([dashSubject({ id: 'a', name: 'A', status: 'borderline' })], 0),
+      dashboard: dashWith(
+        [dashSubject({ id: 'a', name: 'A', status: 'danger', total: 20 })],
+        1,
+      ),
       today: TODAY_FIXTURE, semester: SEMESTER_FIXTURE, upcoming: { days: [] },
       pending_yesterday: false, yesterday_unmarked_count: 0, yesterday_date: '2026-09-20',
     } as never);
     renderWithAuth(<Dashboard />);
 
     await waitFor(() =>
-      expect(screen.getByText('On target · 1 borderline')).toBeInTheDocument(),
+      expect(
+        screen.getByText('1 subject below the 85% requirement'),
+      ).toBeInTheDocument(),
     );
-    expect(screen.getByText('On target · 1 borderline').className).toMatch('text-warn');
+    expect(
+      screen.getByText('1 subject below the 85% requirement').className,
+    ).toMatch('text-danger');
   });
 
-  it('shows safe status when every subject is safe', async () => {
+  it('shows near-goal status when nothing is below goal', async () => {
+    vi.mocked(fetchHome).mockResolvedValue({
+      dashboard: dashWith(
+        [dashSubject({ id: 'a', name: 'A', status: 'safe', total: 20, safeBunks: 0, belowTarget: false })],
+        0,
+      ),
+      today: TODAY_FIXTURE, semester: SEMESTER_FIXTURE, upcoming: { days: [] },
+      pending_yesterday: false, yesterday_unmarked_count: 0, yesterday_date: '2026-09-20',
+    } as never);
     renderWithAuth(<Dashboard />);
 
-    await waitFor(() => expect(screen.getByText('On track')).toBeInTheDocument());
-    expect(screen.getByText('On track').className).toMatch('text-safe');
+    await waitFor(() =>
+      expect(screen.getByText('1 subject near your 85% goal')).toBeInTheDocument(),
+    );
+    expect(screen.getByText('1 subject near your 85% goal').className).toMatch('text-warn');
+  });
+
+  it('shows safe status when every subject is above goal with allowance', async () => {
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() =>
+      expect(screen.getByText('On track for your 85% goal')).toBeInTheDocument(),
+    );
+    expect(screen.getByText('On track for your 85% goal').className).toMatch('text-safe');
   });
 
   it('shows no status line when there is nothing to judge', async () => {
@@ -588,8 +638,9 @@ describe('dashboard hero status', () => {
     renderWithAuth(<Dashboard />);
 
     await waitFor(() => expect(screen.getByText('Today')).toBeInTheDocument());
-    expect(screen.queryByText('On track')).not.toBeInTheDocument();
-    expect(screen.queryByText(/below target/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/On track for your/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/below your .* goal/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/near your .* goal/)).not.toBeInTheDocument();
     expect(screen.queryByText(/borderline/i)).not.toBeInTheDocument();
   });
 });
@@ -644,7 +695,11 @@ describe('today undo marking', () => {
     mockRecordedHome();
     renderWithAuth(<Dashboard />);
 
-    await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
+      ).toBeInTheDocument(),
+    );
     const undo = screen.getByRole('button', { name: 'Undo present marking for DDCO' });
     fireEvent.click(undo);
 
@@ -657,9 +712,13 @@ describe('today undo marking', () => {
     expect(vi.mocked(deleteAttendance)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(recordAttendance)).not.toHaveBeenCalled();
     // Unmarked again: Present/Absent return, verdict advisory text returns.
-    await waitFor(() => expect(screen.getByText('Present')).toBeInTheDocument());
-    expect(screen.getByText('Absent')).toBeInTheDocument();
-    expect(screen.queryByText('Present today')).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Present' })).toBeInTheDocument(),
+    );
+    expect(screen.getByRole('button', { name: 'Absent' })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Undo present marking for DDCO' }),
+    ).not.toBeInTheDocument();
   });
 
   it('failed undo restores the recorded card with an error', async () => {
@@ -667,14 +726,22 @@ describe('today undo marking', () => {
     mockRecordedHome();
     renderWithAuth(<Dashboard />);
 
-    await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
+      ).toBeInTheDocument(),
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Undo present marking for DDCO' }));
 
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent("Couldn't undo. Try again."),
     );
-    expect(screen.getByText('Present today')).toBeInTheDocument();
-    expect(screen.queryByText('Present')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Present' }),
+    ).not.toBeInTheDocument();
   });
 
   it('undo success plays confirmation feedback when enabled', async () => {
@@ -682,19 +749,29 @@ describe('today undo marking', () => {
     mockRecordedHome();
     renderWithAuth(<Dashboard />);
 
-    await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
+      ).toBeInTheDocument(),
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Undo present marking for DDCO' }));
 
     await waitFor(() => expect(vi.mocked(playConfirm)).toHaveBeenCalledTimes(1));
     expect(vi.mocked(vibrateTick)).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.getByText('Present')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Present' })).toBeInTheDocument(),
+    );
   });
 
   it('totals refresh after an undo via dashboard refetch', async () => {
     mockRecordedHome();
     renderWithAuth(<Dashboard />);
 
-    await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
+      ).toBeInTheDocument(),
+    );
     const callsBefore = vi.mocked(fetchHome).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Undo present marking for DDCO' }));
 
@@ -737,17 +814,27 @@ describe('today undo marking', () => {
     const presentButtons = screen.getAllByRole('button', { name: 'Present' });
     expect(presentButtons).toHaveLength(2);
     fireEvent.click(presentButtons[0]); // DDCO
-    fireEvent.click(presentButtons[1]); // Math
+    // The first tap collapses DDCO; Math's action buttons stay available.
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
+      ).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Present' }));
 
     await waitFor(() => expect(Object.keys(resolvers)).toHaveLength(2));
     await act(async () => { resolvers['ddco'](); });
 
-    // Math is still in flight; its card must keep the saving indicator and
-    // keep its buttons disabled (no duplicate submission possible).
+    // Math is still in flight; its row must keep the saving indicator and
+    // keep its undo control disabled (no duplicate submission possible).
     expect(screen.getByText(/Saving…/)).toBeInTheDocument();
-    const disabled = screen.getAllByRole('button', { name: '...' });
-    expect(disabled).toHaveLength(2);
-    disabled.forEach((b) => expect(b).toBeDisabled());
+    const mathUndo = screen.getByRole('button', {
+      name: 'Undo present marking for Math',
+    });
+    expect(mathUndo).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
+    ).not.toBeDisabled();
 
     await act(async () => { resolvers['math'](); });
     await waitFor(() => expect(screen.queryByText(/Saving…/)).not.toBeInTheDocument());

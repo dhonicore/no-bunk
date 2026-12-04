@@ -234,6 +234,33 @@ def test_below_target_is_danger_even_when_display_rounds_up():
     assert stats["needs"] == 1
 
 
+def test_can_bunk_next_reports_exact_below_target():
+    """The UI's Recovering verdict uses an exact flag, never a rounded %."""
+    from app.services.attendance import can_bunk_next, is_below_target
+
+    # 96/113 = 84.955...% displays as 85.0% but is below an 85% goal.
+    below = can_bunk_next(96, 113, 85)
+    assert below["has_data"] is True
+    assert below["below_target"] is True
+    assert is_below_target(96, 113, 85) is True
+
+    # Exactly at goal is not below it.
+    at_goal = can_bunk_next(17, 20, 85)
+    assert at_goal["below_target"] is False
+    assert is_below_target(17, 20, 85) is False
+
+    # Above goal is not below it.
+    above = can_bunk_next(18, 20, 85)
+    assert above["below_target"] is False
+    assert is_below_target(18, 20, 85) is False
+
+    # No data never claims the student is below target.
+    empty = can_bunk_next(0, 0, 85)
+    assert empty["has_data"] is False
+    assert empty["below_target"] is False
+    assert is_below_target(0, 0, 85) is False
+
+
 def test_exact_target_is_borderline_and_exact_safe_threshold():
     from app.services.attendance import status_from_fraction
 
