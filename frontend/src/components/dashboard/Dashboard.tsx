@@ -348,6 +348,9 @@ export function Dashboard() {
   const handleRecord = useCallback(
     async (subjectId: string, status: "present" | "absent") => {
       if (!today) return;
+      // Guard against a same-tick double tap before the disabled state has
+      // rendered: one subject can only have one write in flight.
+      if (recordingIds[subjectId] === true) return;
       if (soundOn) primeAudio();
       // Acknowledge immediately: the card flips to the tapped state with
       // a "Saving…" marker. Confirmation (checkmark) only appears after
@@ -388,7 +391,7 @@ export function Dashboard() {
         });
       }
     },
-    [today, soundOn, homeQuery],
+    [today, soundOn, homeQuery, recordingIds],
   );
 
   const handleUndo = useCallback(
