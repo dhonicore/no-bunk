@@ -11,6 +11,7 @@ def list_semesters():
         db.table("semester_config")
         .select("id, name, start_date, end_date")
         .order("created_at", desc=True)
+        .limit(100)
         .execute()
     )
     return {"semesters": result.data}

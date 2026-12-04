@@ -41,6 +41,18 @@ const securityHeaders = {
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // Build-time deploy marker: `import { BUILD_SHA } from './buildInfo'`.
+  // Resolved from Vercel/Render/generic env at build time; baked into the JS
+  // bundle so a stale CDN deploy is detectable without touching /api/health.
+  define: {
+    __GIT_SHA__: JSON.stringify(
+      process.env.VERCEL_GIT_COMMIT_SHA ||
+        process.env.RENDER_GIT_COMMIT ||
+        process.env.VITE_GIT_SHA ||
+        process.env.GIT_SHA ||
+        'dev',
+    ),
+  },
   // `vite preview` must not silently drop the headers the dev server sets.
   preview: {
     port: 4173,
@@ -63,6 +75,7 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     setupFiles: ['./src/test-setup.ts'],
+    exclude: ['node_modules', 'dist', 'e2e/**'],
     // Local-only, non-routable placeholders so tests never contact a real
     // Supabase project. Production builds are unaffected.
     env: {

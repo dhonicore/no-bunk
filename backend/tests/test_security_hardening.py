@@ -55,6 +55,9 @@ class _Table:
         self._filters[key] = value
         return self
 
+    def limit(self, *a, **kw):
+        return self
+
     def _matches(self, row):
         if self._name == "users" and self._db.hide_on_select:
             return False
@@ -293,6 +296,9 @@ def test_mark_record_race_returns_409():
             return self
 
         def eq(self, key, value):
+            return self
+
+        def limit(self, *a, **kw):
             return self
 
         def execute(self):

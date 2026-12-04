@@ -17,19 +17,51 @@ DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 
 @router.get("/semester/{semester_id}")
 def get_timetable(semester_id: str, section: str | None = None, batch: str | None = None):
+    # NOTE: the embedded join `subjects(name)` previously used here 500'd in
+    # prod when PostgREST's schema cache did not know the
+    # timetable_entries.subject_id → subjects.id FK (or the anon key could
+    # not use it). Two plain reads + a Python-side join avoids the FK /
+    # schema-cache dependency entirely; subjects is already publicly readable.
     db = get_db()
-    query = (
-        db.table("timetable_entries")
-        .select("id, semester_id, section, batch, day_of_week, subject_id, "
-                "start_time, end_time, room, is_lab, subjects(name)")
-        .eq("semester_id", semester_id)
-    )
-    if section:
-        query = query.eq("section", section)
-    if batch:
-        query = query.eq("batch", batch)
-    result = query.order("day_of_week").order("start_time").execute()
-    return {"entries": result.data}
+    try:
+        query = (
+            db.table("timetable_entries")
+            .select("id, semester_id, section, batch, day_of_week, subject_id, "
+                    "start_time, end_time, room, is_lab")
+            .eq("semester_id", semester_id)
+        )
+        if section:
+            query = query.eq("section", section)
+        if batch:
+            query = query.eq("batch", batch)
+        result = query.order("day_of_week").order("start_time").limit(2000).execute()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail="Failed to fetch timetable")
+    entries = result.data or []
+    try:
+        subjects_result = (
+            db.table("subjects")
+            .select("id, name")
+            .eq("semester_id", semester_id)
+            .limit(1000)
+            .execute()
+        )
+        name_map = {
+            s.get("id"): s.get("name")
+            for s in (subjects_result.data or [])
+            if s.get("id")
+        }
+    except Exception:
+        name_map = {}
+    merged = []
+    for entry in entries:
+        entry = dict(entry)
+        subject_name = name_map.get(entry.get("subject_id"))
+        # Preserve the old embedded shape for backwards compatibility.
+        entry["subjects"] = {"name": subject_name} if subject_name is not None else None
+        entry["subject_name"] = subject_name
+        merged.append(entry)
+    return {"entries": merged}
 
 
 @router.get("/today")

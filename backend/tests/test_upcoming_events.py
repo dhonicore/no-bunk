@@ -22,6 +22,12 @@ class _Table:
     def order(self, *args, **kwargs):
         return self
 
+    def limit(self, *args, **kwargs):
+        return self
+
+    def in_(self, key, values):
+        return self
+
     def execute(self):
         return SimpleNamespace(data=[dict(r) for r in self._rows])
 

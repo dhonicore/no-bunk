@@ -3,15 +3,13 @@ import { useNavigate } from "react-router-dom";
 import { ChevronRight } from "lucide-react";
 import { useAuth } from "../../lib/auth";
 import {
-  fetchDashboard,
-  fetchTodayForecast,
-  fetchSemesterForecast,
-  fetchUpcomingForecast,
+  fetchHome,
+  mapDashboardResponse,
   recordAttendance,
   deleteAttendance,
   patchUser,
 } from "../../lib/api";
-import { cn, useTodayISO, addDaysISO } from "../../lib/utils";
+import { cn, useTodayISO } from "../../lib/utils";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../../lib/sound";
 import { useCachedQuery, invalidateCache } from "../../lib/useCachedQuery";
@@ -77,40 +75,32 @@ function joinTodayClasses(
   });
 }
 
-const fetcherDashboard = () => fetchDashboard();
-const fetcherTodayForecast = () => fetchTodayForecast();
-const fetcherSemesterForecast = () => fetchSemesterForecast();
-const fetcherUpcomingForecast = () => fetchUpcomingForecast(7);
+const fetcherHome = () => fetchHome();
 
 export function Dashboard() {
   const { user, setAttendanceTarget } = useAuth();
   const navigate = useNavigate();
   useDocumentTitle("Home");
 
-  // Stable cache keys - invalidated explicitly on target change
-  const dashQuery = useCachedQuery("dashboard", fetcherDashboard);
-  const todayQuery = useCachedQuery("today-forecast", fetcherTodayForecast);
-  const semesterQuery = useCachedQuery("semester-forecast", fetcherSemesterForecast);
-  const upcomingQuery = useCachedQuery("upcoming-forecast", fetcherUpcomingForecast);
+  // Single request replaces the old 5-query fan-out (dashboard, today,
+  // semester, upcoming, history-day:yesterday). Yesterday is folded into
+  // pending_yesterday + yesterday_unmarked_count server-side.
+  const homeQuery = useCachedQuery("home", fetcherHome);
+  const home = homeQuery.data;
 
-  // Yesterday's sessions, shared cache key with the History screen so the
-  // detail view is warm when the student taps through. Silent on failure:
-  // this nudge must never break the dashboard.
-  const todayISO = useTodayISO();
-  const yesterdayISO = addDaysISO(todayISO, -1);
-  const yesterdayFetcher = useCallback(
-    () => fetchTodayForecast(yesterdayISO),
-    [yesterdayISO],
+  const dash = useMemo(
+    () => (home?.dashboard ? mapDashboardResponse(home.dashboard) : null),
+    [home],
   );
-  const yesterdayQuery = useCachedQuery(`history-day:${yesterdayISO}`, yesterdayFetcher);
-  const yesterday = yesterdayQuery.data;
-  const yesterdayUnmarked =
-    yesterday &&
-    !yesterday.is_holiday &&
-    !yesterday.is_blackout &&
-    yesterday.classes.length > 0
-      ? yesterday.classes.filter((c) => c.recorded_status == null).length
-      : 0;
+  const today = home?.today ?? null;
+  const semester = home?.semester ?? null;
+  const upcoming = home?.upcoming ?? null;
+
+  const todayISO = useTodayISO();
+  const yesterdayISO = home?.yesterday_date ?? todayISO;
+  const yesterdayUnmarked = home?.pending_yesterday
+    ? (home?.yesterday_unmarked_count ?? 0)
+    : 0;
 
   // One entry per in-flight subject: concurrent taps on different cards must
   // not clear each other's saving indicator or re-enable duplicate submits.
@@ -137,14 +127,10 @@ export function Dashboard() {
   const pendingTargetRef = useRef<number | null>(null);
   const [soundOn] = useSoundEnabled();
 
-  const dash = dashQuery.data;
-  const today = todayQuery.data;
-  const semester = semesterQuery.data;
-  const upcoming = upcomingQuery.data;
-
-  // Only block on dashboard + today-forecast. Semester breakdown loads progressively.
-  const loading = dashQuery.loading || todayQuery.loading;
-  const error = dashQuery.error || todayQuery.error;
+  // Only block on the combined payload. Semester breakdown loads progressively
+  // (it arrives in the same response, but rendering stays staged as before).
+  const loading = homeQuery.loading;
+  const error = homeQuery.error;
 
   const userName = user?.name ?? "";
 
@@ -256,23 +242,13 @@ export function Dashboard() {
             vibrateTick();
           }
           // Invalidate all caches that depend on attendance_target
-          invalidateCache("dashboard");
-          invalidateCache("today-forecast");
-          invalidateCache("semester-forecast");
-          invalidateCache("upcoming-forecast");
+          invalidateCache("home");
           invalidateCache("user-profile");
           // NOTE: pendingTarget is deliberately NOT cleared here — the
-          // effect above releases it once the dashboard refetch returns the
+          // effect above releases it once the home refetch returns the
           // new target, so the optimistic highlight never snaps back to the
-          // pre-save payload. Dashboard refetch goes first (it owns every
-          // number on screen); the other three wait for it so they cannot
-          // compete with the one the user is watching.
-          void dashQuery.refetch().finally(() => {
-            if (targetReqIdRef.current !== reqId) return;
-            void todayQuery.refetch();
-            void semesterQuery.refetch();
-            void upcomingQuery.refetch();
-          });
+          // pre-save payload. Single refetch replaces the old 4-query fan-out.
+          void homeQuery.refetch();
         }
       } catch {
         // Failure clears the optimistic highlight immediately — and with it
@@ -291,7 +267,7 @@ export function Dashboard() {
         }
       }
     },
-    [dash, user?.attendance_target, effectiveTarget, soundOn, setAttendanceTarget, dashQuery, todayQuery, semesterQuery, upcomingQuery],
+    [dash, user?.attendance_target, effectiveTarget, soundOn, setAttendanceTarget, homeQuery],
   );
 
   const handleRecord = useCallback(
@@ -314,16 +290,10 @@ export function Dashboard() {
           vibrateTick();
         }
         // Every view that derives from attendance is now stale: refresh the
-        // whole set (as on target change), not just today + dashboard.
-        invalidateCache("dashboard");
-        invalidateCache("today-forecast");
-        invalidateCache("semester-forecast");
-        invalidateCache("upcoming-forecast");
+        // combined home payload, not the old fan-out.
+        invalidateCache("home");
         invalidateCache("user-profile");
-        void dashQuery.refetch();
-        void todayQuery.refetch();
-        void semesterQuery.refetch();
-        void upcomingQuery.refetch();
+        void homeQuery.refetch();
       } catch (err) {
         console.error("Failed to record attendance:", err);
         setLocalRecords((prev) => {
@@ -334,8 +304,7 @@ export function Dashboard() {
         setRecordError("Couldn't save attendance. Try again.");
         // Resync: the server may hold a record this failed tap didn't
         // create (e.g. an earlier success whose refetch never landed).
-        dashQuery.refetch();
-        todayQuery.refetch();
+        homeQuery.refetch();
       } finally {
         setRecordingIds((prev) => {
           const next = { ...prev };
@@ -344,7 +313,7 @@ export function Dashboard() {
         });
       }
     },
-    [today, soundOn, dashQuery, todayQuery, semesterQuery, upcomingQuery],
+    [today, soundOn, homeQuery],
   );
 
   const handleUndo = useCallback(
@@ -371,15 +340,9 @@ export function Dashboard() {
           playConfirm();
           vibrateTick();
         }
-        invalidateCache("dashboard");
-        invalidateCache("today-forecast");
-        invalidateCache("semester-forecast");
-        invalidateCache("upcoming-forecast");
+        invalidateCache("home");
         invalidateCache("user-profile");
-        void dashQuery.refetch();
-        void todayQuery.refetch();
-        void semesterQuery.refetch();
-        void upcomingQuery.refetch();
+        void homeQuery.refetch();
       } catch (err) {
         console.error("Failed to undo attendance:", err);
         setLocalRecords((prev) => {
@@ -388,8 +351,7 @@ export function Dashboard() {
           return next;
         });
         setRecordError("Couldn't undo. Try again.");
-        dashQuery.refetch();
-        todayQuery.refetch();
+        homeQuery.refetch();
       } finally {
         setUndoIds((prev) => {
           const next = { ...prev };
@@ -403,7 +365,7 @@ export function Dashboard() {
         });
       }
     },
-    [today, recordingIds, soundOn, localRecords, dashQuery, todayQuery, semesterQuery, upcomingQuery],
+    [today, recordingIds, soundOn, localRecords, homeQuery],
   );
 
   if (loading && !dash) {

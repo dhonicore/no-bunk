@@ -12,6 +12,7 @@ def get_phases(semester_id: str):
         .select("id, semester_id, name, start_date, end_date, target_pct, is_active")
         .eq("semester_id", semester_id)
         .order("start_date")
+        .limit(100)
         .execute()
     )
     return {"phases": result.data}

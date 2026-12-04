@@ -114,6 +114,7 @@ class _MemTable:
     def __init__(self, rows):
         self._rows = rows
         self._filters: dict = {}
+        self._in_filters: dict = {}
 
     def select(self, *args):
         return self
@@ -125,10 +126,18 @@ class _MemTable:
     def order(self, *args, **kwargs):
         return self
 
+    def limit(self, *args, **kwargs):
+        return self
+
+    def in_(self, key, values):
+        self._in_filters[key] = set(values)
+        return self
+
     def execute(self):
         from types import SimpleNamespace
         matched = [dict(r) for r in self._rows
-                   if all(r.get(k) == v for k, v in self._filters.items())]
+                   if all(r.get(k) == v for k, v in self._filters.items())
+                   and all(r.get(k) in vals for k, vals in self._in_filters.items())]
         return SimpleNamespace(data=matched)
 
 

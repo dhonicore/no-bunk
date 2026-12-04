@@ -33,10 +33,10 @@ from datetime import date as _date
 from datetime import datetime as _datetime
 from datetime import timezone as _timezone
 from datetime import timedelta as _timedelta
-from zoneinfo import ZoneInfo
 
 import httpx
 
+from app.core.time import LOCAL_TZ as _LOCAL_TZ
 from app.services import attendance as engine
 
 
@@ -80,10 +80,10 @@ def reset_executor_for_tests() -> None:
         executor.shutdown(wait=True)
 
 
-# Institution timezone (CMRIT, Asia/Kolkata). A baseline's creation DAY is the
-# calendar day the student experienced, not the UTC day the row happened to
-# land in — used only when deriving a legacy (NULL as_of_date) coverage bound.
-_LOCAL_TZ = ZoneInfo("Asia/Kolkata")
+# Institution timezone — single source in app.core.time (Asia/Kolkata).
+# A baseline's creation DAY is the calendar day the student experienced,
+# not the UTC day the row happened to land in — used only when deriving a
+# legacy (NULL as_of_date) coverage bound.
 
 
 def baseline_created_date(created_at) -> _date | None:

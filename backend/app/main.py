@@ -1,11 +1,13 @@
 import logging
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
+from app.build_info import APP_VERSION, BUILD_SHA
+from app.core.auth import get_current_user_id
 from app.core.config import get_settings
-from app.core.http_security import SecurityHeadersApp
+from app.core.http_security import SecurityHeadersApp, ServerTimingMiddleware
 from app.core.ratelimit import RateLimitMiddleware
 
 logger = logging.getLogger(__name__)
@@ -15,6 +17,7 @@ from app.routes import (
     attendance,
     dashboard,
     forecast,
+    home,
     semesters,
     phases,
     timetable,
@@ -44,6 +47,17 @@ def create_app() -> FastAPI:
             )
 
     docs_disabled = settings.is_production
+    if settings.sentry_dsn:
+        try:
+            import sentry_sdk
+
+            sentry_sdk.init(
+                dsn=settings.sentry_dsn,
+                traces_sample_rate=0.0,
+                send_default_pii=False,
+            )
+        except Exception as e:
+            logger.warning("Sentry init failed: %s: %s", type(e).__name__, e)
     app = SecurityHeadersApp(
         title="NoBunk API",
         version="2.0.0",
@@ -53,6 +67,7 @@ def create_app() -> FastAPI:
         openapi_url=None if docs_disabled else "/openapi.json",
         max_body_size=settings.max_request_body_bytes,
     )
+    app.add_middleware(ServerTimingMiddleware, enabled=settings.server_timing_enabled)
 
     # Middleware added last is outermost. CORS must wrap the throttler so 429
     # responses still carry the correct CORS headers for browser clients.
@@ -74,6 +89,7 @@ def create_app() -> FastAPI:
     app.include_router(attendance.router)
     app.include_router(dashboard.router)
     app.include_router(forecast.router)
+    app.include_router(home.router)
     app.include_router(semesters.router)
     app.include_router(phases.router)
     app.include_router(timetable.router)
@@ -88,6 +104,15 @@ def create_app() -> FastAPI:
         # Deliberately minimal: no commit SHA, host, version detail, or any
         # other information useful for targeting a known vulnerable deploy.
         return {"status": "ok"}
+
+    @app.get("/api/version")
+    def version(user_id: str = Depends(get_current_user_id)):
+        # Authenticated deploy verification: compare `sha` against the commit
+        # you intended to deploy (`git rev-parse HEAD`). If prod's SHA differs
+        # from your local build (e.g. the BnNm3v-L vs CMj7UZkg JS-hash skew),
+        # Render/Vercel is still serving a stale deploy — redeploy and re-check
+        # here. Kept behind auth so the SHA is not disclosed to unauth callers.
+        return {"version": APP_VERSION, "sha": BUILD_SHA}
 
     return app
 

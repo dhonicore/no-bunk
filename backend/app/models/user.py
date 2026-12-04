@@ -1,32 +1,7 @@
-import logging
 from pydantic import BaseModel, Field, field_validator
 from datetime import datetime
 
-logger = logging.getLogger(__name__)
-
 VALID_TARGETS = {75, 80, 85}
-
-
-class User(BaseModel):
-    id: str
-    email: str
-    name: str = ""
-    section: str = "A"
-    batch: str = "A2"
-    attendance_target: int = Field(default=85, ge=0, le=100)
-    onboarded: bool = False
-    semester_id: str | None = None
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
-
-
-class UserCreate(BaseModel):
-    email: str
-    name: str = ""
-    section: str = "A"
-    batch: str = "A2"
-    attendance_target: int = Field(default=85, ge=0, le=100)
-    semester_id: str | None = None
 
 
 class CohortUpdate(BaseModel):
@@ -53,6 +28,7 @@ class UserPatch(BaseModel):
     @classmethod
     def _validate_target(cls, v: int | None) -> int | None:
         if v is not None and v not in VALID_TARGETS:
-            logger.warning("invalid attendance_target %d, falling back to 85", v)
-            return 85
+            raise ValueError(
+                f"attendance_target must be one of {sorted(VALID_TARGETS)}"
+            )
         return v

@@ -27,20 +27,6 @@ export interface TodayClass {
   bunkReason: string;
 }
 
-export interface Event {
-  id: string;
-  title: string;
-  date: string;
-  type: "exam" | "holiday" | "event" | "deadline";
-}
-
-export interface UserProfile {
-  name: string;
-  section: string;
-  batch: string;
-  target: number;
-}
-
 // ── Raw backend response shapes (for type safety on fetches) ──
 
 export interface DashboardResponse {
@@ -226,19 +212,6 @@ export interface ScheduledCountsResponse {
   semester_start: string;
   today: string;
   subjects: ScheduledSubject[];
-}
-
-// ── Upcoming types ─────────────────────────────────────────
-
-export interface UpcomingItem {
-  date: string;
-  title: string;
-  type: "holiday" | "event" | "exam";
-  end_date?: string;
-}
-
-export interface UpcomingResponse {
-  items: UpcomingItem[];
 }
 
 // ── Batched upcoming forecast (single-request replacement for 7× /forecast/today) ──

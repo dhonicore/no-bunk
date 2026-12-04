@@ -40,6 +40,7 @@ MANIFEST: dict[str, str] = {
     "010_record_session_count.sql": "schema",
     "011_drop_legacy_permissive_policies.sql": "recovery",
     "012_hardening.sql": "final",
+    "013_record_session_index.sql": "schema",
 }
 
 GUARD_SETTINGS = {

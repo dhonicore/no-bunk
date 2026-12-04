@@ -334,6 +334,7 @@ export function History() {
           playConfirm();
           vibrateTick();
         }
+        invalidateCacheStartingWith("home");
         invalidateCacheStartingWith("dashboard");
         invalidateCacheStartingWith("today-forecast");
         invalidateCacheStartingWith("semester-forecast");

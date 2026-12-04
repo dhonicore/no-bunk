@@ -12,6 +12,7 @@ def get_subjects(semester_id: str):
         .select("id, semester_id, name, code, is_lab")
         .eq("semester_id", semester_id)
         .order("name")
+        .limit(1000)
         .execute()
     )
     return {"subjects": result.data}

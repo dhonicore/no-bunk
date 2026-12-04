@@ -6,10 +6,8 @@ import { Dashboard } from '../components/dashboard/Dashboard';
 import { Timetable } from '../pages/Timetable';
 import { UpcomingSchedule } from '../components/dashboard/UpcomingSchedule';
 import {
-  fetchDashboard,
+  fetchHome,
   fetchTodayForecast,
-  fetchSemesterForecast,
-  fetchUpcomingForecast,
   fetchWeekTimetable,
   recordAttendance,
   deleteAttendance,
@@ -17,13 +15,13 @@ import {
 } from '../lib/api';
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from '../lib/sound';
 import { invalidateCache } from '../lib/useCachedQuery';
-import { isoDateString, addDaysISO } from '../lib/utils';
 
 // NB: vi.clearAllMocks() does not reset mockReturnValue overrides, so the
 // sound default is re-established explicitly in beforeEach below.
 
 vi.mock('../lib/api', () => ({
-  fetchDashboard: vi.fn(),
+  fetchHome: vi.fn(),
+  mapDashboardResponse: vi.fn((raw) => raw),
   fetchTodayForecast: vi.fn(),
   fetchSemesterForecast: vi.fn(),
   fetchUpcomingForecast: vi.fn(),
@@ -172,25 +170,43 @@ const SEMESTER_FIXTURE = {
   ],
 };
 
-function mockDashboardApi() {
-  vi.mocked(fetchDashboard).mockResolvedValue(DASH_FIXTURE as never);
+function mockDashboardApi(overrides: Record<string, unknown> = {}) {
+  vi.mocked(fetchHome).mockResolvedValue({
+    dashboard: DASH_FIXTURE,
+    today: TODAY_FIXTURE,
+    semester: SEMESTER_FIXTURE,
+    upcoming: { days: [] },
+    pending_yesterday: false,
+    yesterday_unmarked_count: 0,
+    yesterday_date: '2026-09-20',
+    ...overrides,
+  } as never);
+  // History screen still uses the granular endpoints.
   vi.mocked(fetchTodayForecast).mockResolvedValue(TODAY_FIXTURE as never);
-  vi.mocked(fetchSemesterForecast).mockResolvedValue(SEMESTER_FIXTURE as never);
-  vi.mocked(fetchUpcomingForecast).mockResolvedValue({ days: [] } as never);
   vi.mocked(recordAttendance).mockResolvedValue(undefined);
   vi.mocked(deleteAttendance).mockResolvedValue({ message: 'record deleted', deleted: true });
   vi.mocked(patchUser).mockResolvedValue(undefined);
 }
 
-/** Today forecast that flips to recorded-present after the first fetch. */
+/** Home payload that flips today to recorded-present after the first fetch. */
 function mockTodayFlipToPresent() {
-  let todayCalls = 0;
-  vi.mocked(fetchTodayForecast).mockImplementation(async () => {
-    todayCalls += 1;
-    if (todayCalls === 1) return TODAY_FIXTURE as never;
+  let homeCalls = 0;
+  vi.mocked(fetchHome).mockImplementation(async () => {
+    homeCalls += 1;
+    const recorded = homeCalls > 1;
     return {
-      ...TODAY_FIXTURE,
-      classes: [{ ...TODAY_FIXTURE.classes[0], recorded_status: 'present' }],
+      dashboard: DASH_FIXTURE,
+      today: recorded
+        ? {
+            ...TODAY_FIXTURE,
+            classes: [{ ...TODAY_FIXTURE.classes[0], recorded_status: 'present' }],
+          }
+        : TODAY_FIXTURE,
+      semester: SEMESTER_FIXTURE,
+      upcoming: { days: [] },
+      pending_yesterday: false,
+      yesterday_unmarked_count: 0,
+      yesterday_date: '2026-09-20',
     } as never;
   });
 }
@@ -209,18 +225,12 @@ beforeEach(() => {
   vi.mocked(useSoundEnabled).mockReturnValue([false, vi.fn()]);
   mockFetchMe();
   for (const key of [
-    'dashboard',
-    'today-forecast',
-    'semester-forecast',
-    'upcoming-forecast',
+    'home',
     'week-timetable',
     'user-profile',
   ]) {
     invalidateCache(key);
   }
-  // The yesterday nudge reads history-day:<real-yesterday>; a previous
-  // test's entry would mask per-test mock overrides via cache hits.
-  invalidateCache(`history-day:${addDaysISO(isoDateString(new Date()), -1)}`);
   mockDashboardApi();
 });
 
@@ -341,12 +351,12 @@ describe('interaction feedback', () => {
     expect(document.querySelector('.opacity-60')).not.toBeNull();
 
     // Fresh data for the new target lands: indicator clears, numbers update.
-    vi.mocked(fetchDashboard).mockResolvedValue({
+    vi.mocked(fetchHome).mockResolvedValue({ dashboard: {
       ...DASH_FIXTURE,
       target: 75,
       planningTarget: 75,
       overallPercentage: 77,
-    } as never);
+    }, today: TODAY_FIXTURE, semester: SEMESTER_FIXTURE, upcoming: { days: [] }, pending_yesterday: false, yesterday_unmarked_count: 0, yesterday_date: '2026-09-20' } as never);
     resolvePatch();
 
     await waitFor(() =>
@@ -361,12 +371,21 @@ describe('interaction feedback', () => {
     // flight when the second tap's refetch piggybacks it, so the older
     // (75) response lands after the newer (80) selection.
     let resolveGet1!: (v: unknown) => void;
-    let dashCalls = 0;
-    vi.mocked(fetchDashboard).mockImplementation(async () => {
-      dashCalls += 1;
-      if (dashCalls === 1) return DASH_FIXTURE as never;
-      if (dashCalls === 2) return new Promise((resolve) => { resolveGet1 = resolve as (v: unknown) => void; }) as never;
-      return { ...DASH_FIXTURE, target: 80, planningTarget: 80, overallPercentage: 82 } as never;
+    let homeCalls = 0;
+    const homeWith = (dash: unknown) => ({
+      dashboard: dash,
+      today: TODAY_FIXTURE,
+      semester: SEMESTER_FIXTURE,
+      upcoming: { days: [] },
+      pending_yesterday: false,
+      yesterday_unmarked_count: 0,
+      yesterday_date: '2026-09-20',
+    });
+    vi.mocked(fetchHome).mockImplementation(async () => {
+      homeCalls += 1;
+      if (homeCalls === 1) return homeWith(DASH_FIXTURE) as never;
+      if (homeCalls === 2) return new Promise((resolve) => { resolveGet1 = resolve as (v: unknown) => void; }) as never;
+      return homeWith({ ...DASH_FIXTURE, target: 80, planningTarget: 80, overallPercentage: 82 }) as never;
     });
     renderWithAuth(<Dashboard />);
 
@@ -389,7 +408,7 @@ describe('interaction feedback', () => {
     );
 
     // Older response wins the race: 75-data arrives after selecting 80.
-    resolveGet1({ ...DASH_FIXTURE, target: 80, planningTarget: 80, overallPercentage: 82 });
+    resolveGet1(homeWith({ ...DASH_FIXTURE, target: 80, planningTarget: 80, overallPercentage: 82 }));
 
     // Must converge on the latest selection, not stick on "updating".
     await waitFor(() =>
@@ -405,11 +424,11 @@ describe('interaction feedback', () => {
     // refetches share one in-flight request, and the heal fires at most
     // once per distinct stale target, so this settles quickly.)
     await waitFor(() =>
-      expect(vi.mocked(fetchDashboard).mock.calls.length).toBeGreaterThan(0),
+      expect(vi.mocked(fetchHome).mock.calls.length).toBeGreaterThan(0),
     );
-    const settled = vi.mocked(fetchDashboard).mock.calls.length;
+    const settled = vi.mocked(fetchHome).mock.calls.length;
     await new Promise((r) => setTimeout(r, 100));
-    expect(vi.mocked(fetchDashboard).mock.calls.length).toBe(settled);
+    expect(vi.mocked(fetchHome).mock.calls.length).toBe(settled);
   });
 
   it('target failure shows an error and reverts the highlight', async () => {
@@ -512,16 +531,18 @@ describe('dashboard hero status', () => {
   }
 
   it('shows danger status with the backend danger count', async () => {
-    vi.mocked(fetchDashboard).mockResolvedValue(
-      dashWith(
+    vi.mocked(fetchHome).mockResolvedValue({
+      dashboard: dashWith(
         [
           dashSubject({ id: 'a', name: 'A', status: 'danger' }),
           dashSubject({ id: 'b', name: 'B', status: 'danger' }),
           dashSubject({ id: 'c', name: 'C', status: 'safe' }),
         ],
         2,
-      ) as never,
-    );
+      ),
+      today: TODAY_FIXTURE, semester: SEMESTER_FIXTURE, upcoming: { days: [] },
+      pending_yesterday: false, yesterday_unmarked_count: 0, yesterday_date: '2026-09-20',
+    } as never);
     renderWithAuth(<Dashboard />);
 
     await waitFor(() => expect(screen.getByText('2 below target')).toBeInTheDocument());
@@ -530,9 +551,11 @@ describe('dashboard hero status', () => {
   });
 
   it('shows borderline status when nothing is in danger', async () => {
-    vi.mocked(fetchDashboard).mockResolvedValue(
-      dashWith([dashSubject({ id: 'a', name: 'A', status: 'borderline' })], 0) as never,
-    );
+    vi.mocked(fetchHome).mockResolvedValue({
+      dashboard: dashWith([dashSubject({ id: 'a', name: 'A', status: 'borderline' })], 0),
+      today: TODAY_FIXTURE, semester: SEMESTER_FIXTURE, upcoming: { days: [] },
+      pending_yesterday: false, yesterday_unmarked_count: 0, yesterday_date: '2026-09-20',
+    } as never);
     renderWithAuth(<Dashboard />);
 
     await waitFor(() =>
@@ -549,8 +572,8 @@ describe('dashboard hero status', () => {
   });
 
   it('shows no status line when there is nothing to judge', async () => {
-    vi.mocked(fetchDashboard).mockResolvedValue(
-      {
+    vi.mocked(fetchHome).mockResolvedValue({
+      dashboard: {
         ...DASH_FIXTURE,
         subjects: [],
         dangerCount: 0,
@@ -558,8 +581,10 @@ describe('dashboard hero status', () => {
         totalConducted: 0,
         totalPresent: 0,
         overallPercentage: 0,
-      } as never,
-    );
+      },
+      today: TODAY_FIXTURE, semester: SEMESTER_FIXTURE, upcoming: { days: [] },
+      pending_yesterday: false, yesterday_unmarked_count: 0, yesterday_date: '2026-09-20',
+    } as never);
     renderWithAuth(<Dashboard />);
 
     await waitFor(() => expect(screen.getByText('Today')).toBeInTheDocument());
@@ -571,6 +596,7 @@ describe('dashboard hero status', () => {
 
 describe('complete yesterday nudge', () => {
   it('appears when yesterday has unmarked sessions', async () => {
+    mockDashboardApi({ pending_yesterday: true, yesterday_unmarked_count: 1 });
     renderWithAuth(<Dashboard />);
 
     await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
@@ -582,10 +608,7 @@ describe('complete yesterday nudge', () => {
   });
 
   it('stays hidden when everything is already marked', async () => {
-    vi.mocked(fetchTodayForecast).mockImplementation(async () => ({
-      ...TODAY_FIXTURE,
-      classes: [{ ...TODAY_FIXTURE.classes[0], recorded_status: 'present' }],
-    }) as never);
+    mockDashboardApi({ pending_yesterday: false, yesterday_unmarked_count: 0 });
     renderWithAuth(<Dashboard />);
 
     await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
@@ -593,28 +616,32 @@ describe('complete yesterday nudge', () => {
   });
 
   it('stays hidden when yesterday had no classes', async () => {
-    vi.mocked(fetchTodayForecast).mockImplementation(async () => ({
-      ...TODAY_FIXTURE,
-      is_holiday: true,
-      classes: [],
-    }) as never);
+    mockDashboardApi({ pending_yesterday: false, yesterday_unmarked_count: 0 });
     renderWithAuth(<Dashboard />);
 
-    await waitFor(() => expect(screen.getByText('Holiday today.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
     expect(screen.queryByText('Complete yesterday')).not.toBeInTheDocument();
   });
 });
 
 describe('today undo marking', () => {
-  function recordedTodayFixture() {
-    return {
-      ...TODAY_FIXTURE,
-      classes: [{ ...TODAY_FIXTURE.classes[0], recorded_status: 'present' }],
-    } as never;
+  function mockRecordedHome() {
+    vi.mocked(fetchHome).mockResolvedValue({
+      dashboard: DASH_FIXTURE,
+      today: {
+        ...TODAY_FIXTURE,
+        classes: [{ ...TODAY_FIXTURE.classes[0], recorded_status: 'present' }],
+      },
+      semester: SEMESTER_FIXTURE,
+      upcoming: { days: [] },
+      pending_yesterday: false,
+      yesterday_unmarked_count: 0,
+      yesterday_date: '2026-09-20',
+    } as never);
   }
 
   it('recorded card offers undo; tap deletes and restores action buttons', async () => {
-    vi.mocked(fetchTodayForecast).mockResolvedValue(recordedTodayFixture());
+    mockRecordedHome();
     renderWithAuth(<Dashboard />);
 
     await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
@@ -637,7 +664,7 @@ describe('today undo marking', () => {
 
   it('failed undo restores the recorded card with an error', async () => {
     vi.mocked(deleteAttendance).mockRejectedValueOnce(new Error('offline'));
-    vi.mocked(fetchTodayForecast).mockResolvedValue(recordedTodayFixture());
+    mockRecordedHome();
     renderWithAuth(<Dashboard />);
 
     await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
@@ -652,7 +679,7 @@ describe('today undo marking', () => {
 
   it('undo success plays confirmation feedback when enabled', async () => {
     vi.mocked(useSoundEnabled).mockReturnValue([true, vi.fn()]);
-    vi.mocked(fetchTodayForecast).mockResolvedValue(recordedTodayFixture());
+    mockRecordedHome();
     renderWithAuth(<Dashboard />);
 
     await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
@@ -664,15 +691,15 @@ describe('today undo marking', () => {
   });
 
   it('totals refresh after an undo via dashboard refetch', async () => {
-    vi.mocked(fetchTodayForecast).mockResolvedValue(recordedTodayFixture());
+    mockRecordedHome();
     renderWithAuth(<Dashboard />);
 
     await waitFor(() => expect(screen.getByText('Present today')).toBeInTheDocument());
-    const callsBefore = vi.mocked(fetchDashboard).mock.calls.length;
+    const callsBefore = vi.mocked(fetchHome).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Undo present marking for DDCO' }));
 
     await waitFor(() =>
-      expect(vi.mocked(fetchDashboard).mock.calls.length).toBeGreaterThan(callsBefore),
+      expect(vi.mocked(fetchHome).mock.calls.length).toBeGreaterThan(callsBefore),
     );
   });
 
@@ -681,16 +708,23 @@ describe('today undo marking', () => {
       ...TODAY_FIXTURE.classes[0],
       subject_id: 'math', subject_name: 'Math', start_time: '10:00',
     };
-    vi.mocked(fetchDashboard).mockResolvedValue({
-      ...DASH_FIXTURE,
-      subjects: [
-        ...DASH_FIXTURE.subjects,
-        { ...DASH_FIXTURE.subjects[0], id: 'math', name: 'Math' },
-      ],
-    } as never);
-    vi.mocked(fetchTodayForecast).mockResolvedValue({
-      ...TODAY_FIXTURE,
-      classes: [TODAY_FIXTURE.classes[0], mathClass],
+    vi.mocked(fetchHome).mockResolvedValue({
+      dashboard: {
+        ...DASH_FIXTURE,
+        subjects: [
+          ...DASH_FIXTURE.subjects,
+          { ...DASH_FIXTURE.subjects[0], id: 'math', name: 'Math' },
+        ],
+      },
+      today: {
+        ...TODAY_FIXTURE,
+        classes: [TODAY_FIXTURE.classes[0], mathClass],
+      },
+      semester: SEMESTER_FIXTURE,
+      upcoming: { days: [] },
+      pending_yesterday: false,
+      yesterday_unmarked_count: 0,
+      yesterday_date: '2026-09-20',
     } as never);
 
     const resolvers: Record<string, () => void> = {};

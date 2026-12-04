@@ -57,6 +57,9 @@ class _FakeTable:
     def order(self, *args, **kwargs):
         return self
 
+    def limit(self, *a, **kw):
+        return self
+
     def insert(self, rows):
         self._insert_rows = rows if isinstance(rows, list) else [rows]
         return self
@@ -649,6 +652,7 @@ def _seed_record(store, user_id=USER_ID, subject_id=SUBJECT_MATH,
         "user_id": user_id,
         "subject_id": subject_id,
         "date": record_date,
+        "session_index": 0,
         "status": status,
     })
 
@@ -824,6 +828,90 @@ def test_delete_record_unenrolled_400():
         )
         assert resp.status_code == 400, resp.text
         print("  OK  DELETE unenrolled user rejected (400)")
+    finally:
+        invalidate_semester_cache()
+        app.dependency_overrides.clear()
+
+
+def test_slot_rows_are_independent_keys():
+    """session_index 0 and 1 on the same day are separate rows (013)."""
+    store = {}
+    _seed_semester(store)
+    _seed_user(store)
+    _seed_subjects(store)
+    _seed_timetable(store)
+    invalidate_semester_cache()
+    fake_db = _FakeDB(store)
+    try:
+        client = _client_for(USER_ID, fake_db)
+        r0 = client.post("/api/attendance/record", json={
+            "subject_id": SUBJECT_MATH, "date": "2026-09-14",
+            "status": "present", "session_index": 0,
+        }, headers={"Authorization": "Bearer x"})
+        assert r0.status_code == 200, r0.text
+        r1 = client.post("/api/attendance/record", json={
+            "subject_id": SUBJECT_MATH, "date": "2026-09-14",
+            "status": "absent", "session_index": 1,
+        }, headers={"Authorization": "Bearer x"})
+        assert r1.status_code == 200, r1.text
+        rows = [r for r in store["attendance_records"] if r["date"] == "2026-09-14"]
+        assert len(rows) == 2, rows
+        assert {r["session_index"] for r in rows} == {0, 1}
+        print("  OK  slot rows are independent keys")
+    finally:
+        invalidate_semester_cache()
+        app.dependency_overrides.clear()
+
+
+def test_slot_index_bounds_rejected():
+    """session_index outside 0..7 is a 422, not a silent coerce."""
+    store = {}
+    _seed_semester(store)
+    _seed_user(store)
+    _seed_subjects(store)
+    _seed_timetable(store)
+    invalidate_semester_cache()
+    fake_db = _FakeDB(store)
+    try:
+        client = _client_for(USER_ID, fake_db)
+        for bad in (8, 99, -1):
+            resp = client.post("/api/attendance/record", json={
+                "subject_id": SUBJECT_MATH, "date": "2026-09-14",
+                "status": "present", "session_index": bad,
+            }, headers={"Authorization": "Bearer x"})
+            assert resp.status_code == 422, (bad, resp.text)
+        print("  OK  session_index bounds enforced (422)")
+    finally:
+        invalidate_semester_cache()
+        app.dependency_overrides.clear()
+
+
+def test_delete_slot_specific():
+    """DELETE defaults to slot 0; explicit slot deletes only that row."""
+    store = {}
+    _seed_semester(store)
+    _seed_user(store)
+    _seed_subjects(store)
+    _seed_timetable(store)
+    _seed_record(store, record_date="2026-09-14", status="present")
+    store["attendance_records"].append({
+        "id": "rec-slot1", "user_id": USER_ID, "subject_id": SUBJECT_MATH,
+        "date": "2026-09-14", "session_index": 1, "status": "present",
+        "session_count": 1,
+    })
+    invalidate_semester_cache()
+    fake_db = _FakeDB(store)
+    try:
+        client = _client_for(USER_ID, fake_db)
+        resp = client.delete(
+            "/api/attendance/record?subject_id=subj-math-001&date=2026-09-14&session_index=1",
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["deleted"] is True
+        remaining = [r for r in store["attendance_records"] if r["date"] == "2026-09-14"]
+        assert len(remaining) == 1 and remaining[0].get("session_index", 0) == 0
+        print("  OK  DELETE removes only the addressed slot")
     finally:
         invalidate_semester_cache()
         app.dependency_overrides.clear()

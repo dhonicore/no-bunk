@@ -33,6 +33,9 @@ class _StrictTable:
         self._filters[key] = value
         return self
 
+    def limit(self, *a, **kw):
+        return self
+
     def execute(self):
         rows = self._db.store.get(self._name, [])
         rows = [r for r in rows if all(r.get(k) == v for k, v in self._filters.items())]

@@ -12,6 +12,7 @@ def get_overrides(semester_id: str):
         .select("id, semester_id, override_date, override_type, target_day_of_week, subject_id, notes")
         .eq("semester_id", semester_id)
         .order("override_date")
+        .limit(1000)
         .execute()
     )
     return {"overrides": result.data}

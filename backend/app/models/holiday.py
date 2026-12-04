@@ -8,9 +8,3 @@ class Holiday(BaseModel):
     date: date
     name: str
     created_at: datetime | None = None
-
-
-class HolidayCreate(BaseModel):
-    semester_id: str
-    date: date
-    name: str

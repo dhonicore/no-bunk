@@ -184,10 +184,7 @@ def test_lab_two_hour_block_is_one_class():
 
 def test_configurable_target():
     """Same 17/20 record: comfortable at target 75, in danger at 90."""
-    from app.services.attendance import subject_attendance, resolve_target
-
-    assert resolve_target(None, 75) == 75.0
-    assert resolve_target(80, 75) == 80.0  # active phase overrides user target
+    from app.services.attendance import subject_attendance
 
     relaxed = subject_attendance(20, 17, 0, 0, 75)
     assert relaxed["percentage"] == 85.0

@@ -129,15 +129,13 @@ def test_dashboard_numbers_change_after_record():
 def test_target_in_response():
     """
     The dashboard response should include the resolved target.
+    (Phase-override semantics are covered by
+    test_phases_and_timetable.test_resolve_targets_split_floor_and_goal.)
     """
-    from app.services.attendance import resolve_target
+    from app.services.attendance import subject_attendance
 
-    # Phase target overrides user target
-    assert resolve_target(90, 85) == 90.0
-    # No phase → user target
-    assert resolve_target(None, 85) == 85.0
-    # No phase, no user → default 85
-    assert resolve_target(None, 0) == 85.0
+    s = subject_attendance(20, 17, 0, 0, 85)
+    assert s["percentage"] == 85.0
 
     print("  OK  Target resolution works correctly")
 

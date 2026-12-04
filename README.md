@@ -77,7 +77,7 @@ npm run dev                     # http://localhost:5173, proxies /api to :8000
 
 The dev server binds to loopback by default; `VITE_DEV_HOST` / `VITE_DEV_ALLOWED_HOSTS` opt in to LAN exposure.
 
-CI and local verification use Python 3.14. `backend/.python-version` is kept at 3.12.10 until Render's runtime is confirmed; no deployment setting has been changed by that pin.
+CI and local verification use Python 3.14. `backend/.python-version` is pinned to 3.14 to match CI; set the Render service's Python version to 3.14 as well.
 
 ## Configuration
 
@@ -118,7 +118,7 @@ cd frontend && npm run build
 
 - Backend: Render runs the FastAPI app; deployment environment variables are configured on the platform (there is no in-repo render config).
 - Frontend: Vercel builds the SPA; `frontend/vercel.json` provides the SPA rewrite and security headers. Its CSP pins an exact hash of the inline theme script — recompute the hash if that script changes.
-- Database: migrations are applied manually in the Supabase SQL editor in numeric order through `012_hardening.sql`. Migrations `000`, `002`, `003` and `004` are quarantined dev/destructive scripts and refuse to run without an explicit opt-in. Final live RLS state must be checked with `verify_rls_policies.py`; passing tests do not prove the deployed database is safe.
+- Database: migrations are applied manually in the Supabase SQL editor in numeric order through `013_record_session_index.sql` (back up `attendance_records` first). Migrations `000`, `002`, `003` and `004` are quarantined dev/destructive scripts and refuse to run without an explicit opt-in. Final live RLS state must be checked with `verify_rls_policies.py`; passing tests do not prove the deployed database is safe.
 - Deploy the backend before the frontend: onboarding in the web app depends on `/api/onboarding/cohort` and server-side cohort storage.
 
 ## Security and privacy
@@ -132,4 +132,10 @@ cd frontend && npm run build
 
 More detail: `backend/README.md`, `frontend/README.md`, `backend/docs/`, `frontend/docs/`. Files in `docs/archive/` are historical snapshots, not current guidance.
 
-this is just for my college and for my department.
+## Audit reports
+
+- `docs/AUDIT.md` — merged, prioritized action list (start here).
+- `docs/NOBUNK_ARCHITECTURE.md`, `docs/NOBUNK_USER_FLOW.md` — system design and screen flows.
+- `docs/NOBUNK_PERFORMANCE_AUDIT.md`, `docs/NOBUNK_COMPLEXITY_AUDIT.md`, `docs/NOBUNK_REPOSITORY_AUDIT.md` — full lab-only evidence (unauthenticated measurements; see `docs/AUDIT.md` for caveats).
+
+Scope: built for a single college department (one semester, sections A/A1–A3, Asia/Kolkata timezone, targets 75/80/85).

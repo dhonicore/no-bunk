@@ -7,7 +7,7 @@ const fetcherWeekTimetable = () => fetchWeekTimetable();
 
 export function Timetable() {
   useDocumentTitle("Timetable");
-  const { data: week, error } = useCachedQuery("week-timetable", fetcherWeekTimetable);
+  const { data: week, error, refetch } = useCachedQuery("week-timetable", fetcherWeekTimetable);
 
   return (
     <div>
@@ -31,6 +31,13 @@ export function Timetable() {
         <section className="px-5 mt-3">
           <div className="nb-card-static px-5 py-6 text-center">
             <p className="text-[14px] font-medium text-danger">{error}</p>
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="nb-btn nb-focusable nb-btn-secondary mt-4 px-4 py-2 text-[13px] font-semibold"
+            >
+              Retry
+            </button>
           </div>
         </section>
       )}

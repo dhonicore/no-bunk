@@ -16,9 +16,6 @@ class Settings(BaseSettings):
     # other users' rows from supabase_key). Declared so .env / the platform may
     # define it without breaking startup — never read by the app itself.
     supabase_service_role_key: str = ""
-    google_client_id: str = ""
-    google_client_secret: str = ""
-    gemini_api_key: str = ""
 
     # Comma-separated list of allowed CORS origins.
     # In development, defaults to localhost. In production, set to your domain.
@@ -47,6 +44,12 @@ class Settings(BaseSettings):
     rate_limit_redis_prefix: str = "nobunk:rl:"
     # Request bodies are bounded before JSON parsing (413 on larger bodies).
     max_request_body_bytes: int = 65_536
+    # Observability (both optional; empty = disabled, no crash in tests).
+    # SENTRY_DSN enables server error reporting (free tier). SERVER_TIMING
+    # adds a `Server-Timing` response header with total request time, which
+    # is dominated by Supabase round trips — the audit's baseline metric.
+    sentry_dsn: str = ""
+    server_timing_enabled: bool = True
 
     # Unknown keys (platform-injected env vars, future script-only settings)
     # must never crash the app at import time.
@@ -93,6 +96,7 @@ class Settings(BaseSettings):
         return (
             "/api/attendance/record/bulk",
             "/api/attendance/baseline",
+            "/api/home",
         )
 
     @property

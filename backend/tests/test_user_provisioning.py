@@ -66,6 +66,7 @@ class _FakeTable:
         self._db = db
         self._table = table
         self._filters: dict = {}
+        self._in_filters: dict = {}
         self._updates: dict | None = None
         self._insert_rows: list | None = None
         self._is_delete: bool = False
@@ -77,7 +78,14 @@ class _FakeTable:
         self._filters[key] = value
         return self
 
+    def in_(self, key, values):
+        self._in_filters[key] = set(values)
+        return self
+
     def order(self, *args, **kwargs):
+        return self
+
+    def limit(self, *a, **kw):
         return self
 
     def insert(self, rows):
@@ -94,6 +102,12 @@ class _FakeTable:
 
     def execute(self):
         rows = self._db.store.setdefault(self._table, [])
+
+        def _matched(rs):
+            return [r for r in rs
+                    if all(r.get(k) == v for k, v in self._filters.items())
+                    and all(r.get(k) in vals for k, vals in self._in_filters.items())]
+
         if self._insert_rows is not None:
             if self._db.on_insert is not None:
                 self._db.on_insert(self._insert_rows)
@@ -112,15 +126,16 @@ class _FakeTable:
             rows.extend(self._insert_rows)
             return SimpleNamespace(data=[dict(r) for r in self._insert_rows])
         if self._updates is not None:
-            matched = [r for r in rows if all(r.get(k) == v for k, v in self._filters.items())]
+            matched = _matched(rows)
             for r in matched:
                 r.update(self._updates)
             return SimpleNamespace(data=[dict(r) for r in matched])
         if self._is_delete:
-            remaining = [r for r in rows if not all(r.get(k) == v for k, v in self._filters.items())]
+            matched = _matched(rows)
+            remaining = [r for r in rows if r not in matched]
             self._db.store[self._table] = remaining
             return SimpleNamespace(data=[])
-        matched = [r for r in rows if all(r.get(k) == v for k, v in self._filters.items())]
+        matched = _matched(rows)
         if self._table == "users" and self._db.owner_id is not None:
             # Simulate RLS 005: this caller only sees their own user row.
             matched = [r for r in matched if r.get("id") == self._db.owner_id]
@@ -636,7 +651,7 @@ def test_patch_target_reflected_in_forecast():
 
 
 def test_invalid_target_rejected():
-    """PATCH /me with invalid target falls back to 85."""
+    """PATCH /me with invalid target returns 422 (never coerces to 85)."""
     _invalidate_ctx_cache()
     fake_db = _FakeDB()
     _seed_semester(fake_db.store)
@@ -648,10 +663,10 @@ def test_invalid_target_rejected():
             json={"attendance_target": 99},
             headers={"Authorization": "Bearer x"},
         )
-        assert resp.status_code == 200, resp.text
-        row = resp.json()["user"]
-        assert row["attendance_target"] == 85
-        print("  OK  Invalid target (99) falls back to 85")
+        assert resp.status_code == 422, resp.text
+        # Stored row is untouched by the rejected PATCH.
+        assert fake_db.store["users"][0]["attendance_target"] == 85
+        print("  OK  Invalid target (99) → 422, stored target unchanged")
     finally:
         app.dependency_overrides.clear()
 

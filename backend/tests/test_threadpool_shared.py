@@ -46,6 +46,9 @@ class _FakeQuery:
         self._ranges.append((key, "gte", value))
         return self
 
+    def limit(self, *a, **kw):
+        return self
+
     def execute(self):
         rows = self._db.store.get(self._table, [])
 

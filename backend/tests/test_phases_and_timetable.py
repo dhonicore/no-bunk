@@ -17,7 +17,7 @@ def test_phase_attendance_isolation():
     Phase attendance: a new phase starts fresh with its own target.
     Previous-phase records must NOT affect the active-phase percentage.
     """
-    from app.services.attendance import subject_attendance, overall_attendance, resolve_target
+    from app.services.attendance import subject_attendance, overall_attendance
 
     # ── Scenario: User has baseline from IAT1, now in End-Sem ──
     # IAT1: 20 conducted, 16 present (80%)
@@ -188,7 +188,7 @@ def test_previous_phase_does_not_affect_active():
     Verify that the model correctly isolates phases.
     If baseline is set at phase transition, previous records are frozen.
     """
-    from app.services.attendance import subject_attendance, resolve_target
+    from app.services.attendance import subject_attendance
 
     # ── IAT1: user had 40/50 = 80% ──────────────────────────
     # IAT1 target was 75% → borderline
@@ -211,12 +211,8 @@ def test_previous_phase_does_not_affect_active():
     # Same numbers, different status — phase isolation works.
     assert iat1["status"] != end_sem["status"]
     print("  OK  Phase isolation: same 80% → borderline at 75%, danger at 85%")
-
-    # ── Phase target resolution ───────────────────────────────
-    assert resolve_target(85, 75) == 85.0   # Phase overrides user
-    assert resolve_target(None, 75) == 75.0  # No phase → user target
-    assert resolve_target(None, 0) == 85.0   # No phase, no user → default
-    print("  OK  Phase target resolution works correctly")
+    # Phase-target override semantics are covered by
+    # test_resolve_targets_split_floor_and_goal below.
 
 
 def test_zero_zero_safety():

@@ -36,22 +36,6 @@ def percentage(attended: int, total: int) -> float:
     return round((attended / total) * 100, 1)
 
 
-def status(percentage_val: float, target: float) -> str:
-    """
-    Determine attendance status from a DISPLAY percentage (1 decimal).
-
-    Prefer ``status_from_fraction`` for eligibility decisions: comparing a
-    rounded percentage can classify a student below the target as
-    borderline (e.g. 96/113 = 84.96% displays as 85.0%).
-    """
-    if percentage_val >= target + 10:
-        return "safe"
-    elif percentage_val >= target:
-        return "borderline"
-    else:
-        return "danger"
-
-
 def status_from_fraction(present: int, conducted: int, target_pct: float) -> str:
     """Exact eligibility status. Display rounding must never affect danger."""
     if conducted <= 0:
@@ -215,25 +199,6 @@ def overall_attendance(subjects: list[dict]) -> dict:
         "danger_count": danger_count,
         "total_subjects": len(subjects),
     }
-
-
-# ─── Phase-aware target ──────────────────────────────────────
-
-
-def resolve_target(
-    phase_target: int | None,
-    user_target: int,
-    default: int = 85,
-) -> float:
-    """
-    Resolve the effective target percentage.
-    Phase target overrides user target when present.
-    """
-    if phase_target is not None:
-        return float(phase_target)
-    if user_target > 0:
-        return float(user_target)
-    return float(default)
 
 
 # ─── Timetable helpers ───────────────────────────────────────

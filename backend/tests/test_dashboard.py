@@ -32,15 +32,15 @@ DEV_USER_ID = "b0000000-0000-0000-0000-000000000001"
 def test_engine_offline():
     """Test the attendance engine without a database connection."""
     from app.services.attendance import (
-        percentage, status, safe_bunks, recovery_needed,
-        subject_attendance, overall_attendance, resolve_target,
+        percentage, status_from_fraction, safe_bunks, recovery_needed,
+        subject_attendance, overall_attendance,
     )
 
     assert percentage(0, 0) == 0.0
     assert percentage(85, 100) == 85.0
-    assert status(95, 85) == "safe"
-    assert status(85, 85) == "borderline"
-    assert status(70, 85) == "danger"
+    assert status_from_fraction(95, 100, 85) == "safe"
+    assert status_from_fraction(85, 100, 85) == "borderline"
+    assert status_from_fraction(70, 100, 85) == "danger"
     assert safe_bunks(90, 100, 85) == 5
     assert safe_bunks(85, 100, 85) == 0
     assert safe_bunks(70, 100, 85) == 0
@@ -90,10 +90,6 @@ def test_engine_offline():
     assert o["total_subjects"] == 11
     assert o["danger_count"] == 3
     assert o["total_bunks_left"] == 7
-
-    assert resolve_target(90, 85) == 90.0
-    assert resolve_target(None, 85) == 85.0
-    assert resolve_target(None, 0) == 85.0
 
     print("OFFLINE ENGINE TESTS: ALL PASS")
 

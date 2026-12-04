@@ -1,7 +1,23 @@
+import { useState } from "react";
 import { useAuth } from "../lib/auth";
 
 export function Login() {
   const { login } = useAuth();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleLogin = async () => {
+    if (pending) return;
+    setPending(true);
+    setError(null);
+    try {
+      await login();
+      // OAuth redirects away; pending stays true until navigation.
+    } catch {
+      setError("Couldn't start sign-in. Please try again.");
+      setPending(false);
+    }
+  };
 
   return (
     <div className="min-h-dvh bg-bg flex flex-col items-center justify-center px-6">
@@ -14,11 +30,20 @@ export function Login() {
         </p>
 
         <button
-          onClick={() => login()}
-          className="nb-btn nb-focusable nb-btn-primary w-full py-3.5 text-[14px] font-bold"
+          onClick={handleLogin}
+          disabled={pending}
+          aria-disabled={pending}
+          aria-busy={pending}
+          className="nb-btn nb-focusable nb-btn-primary w-full py-3.5 text-[14px] font-bold disabled:opacity-60"
         >
-          Continue with Google
+          {pending ? "Redirecting…" : "Continue with Google"}
         </button>
+
+        {error && (
+          <p role="alert" className="mt-4 text-[13px] text-danger text-center">
+            {error}
+          </p>
+        )}
 
         <p className="mt-12 font-body text-[12px] text-ink-faint text-center leading-relaxed">
           Built for students who don&apos;t want to guess.

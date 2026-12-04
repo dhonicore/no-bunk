@@ -13,7 +13,7 @@ from app.services.semester import (
     get_executor,
     load_semester_context,
 )
-from app.services.target import resolve_floor_and_goal
+from app.services.target import resolve_targets
 from app.core.time import today_local
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -46,25 +46,8 @@ def get_dashboard(
 
     # ── Fetch shared semester data + user-specific data ─────
     # Reuse the semester context cache for subjects (shared, immutable).
-    # Fetch phases + user-specific data in parallel.
-    def _fetch_phase():
-        # Fetch phase by date (not is_active flag) for display.
-        today = today_local()
-        try:
-            phase_result = (
-                db.table("phases")
-                .select("name, start_date, end_date, target_pct")
-                .eq("semester_id", semester_id)
-                .lte("start_date", today.isoformat())
-                .gte("end_date", today.isoformat())
-                .execute()
-            )
-            if phase_result.data:
-                return phase_result.data[0]
-        except Exception:
-            pass
-        return None
-
+    # resolve_targets() already returns the active phase row, so no second
+    # phases query is needed.
     def _fetch_baselines():
         try:
             return (
@@ -109,13 +92,15 @@ def get_dashboard(
             "subjects": [],
         }
 
-    # Phase + baselines + records in parallel (3 independent queries),
+    # Baselines + records in parallel (2 independent queries),
     # using the process-wide shared pool — never shut down per request.
+    # resolve_targets() runs its single phases query on the calling thread
+    # while those two run in the pool.
     pool = get_executor()
-    phase_future = pool.submit(_fetch_phase)
     baselines_future = pool.submit(_fetch_baselines)
     records_future = pool.submit(_fetch_records)
-    phase = phase_future.result()
+    today = today_local()
+    floor, goal, phase = resolve_targets(db, user_target, semester_id, today)
     baselines_result = baselines_future.result()
     records_result = records_future.result()
 
@@ -125,8 +110,6 @@ def get_dashboard(
     # `goal` (max(user_target, floor)) is captured but deliberately NOT
     # used: approved design is planning_target = raw user target, no clamp.
     # `target` in the response stays = the user's stored preference.
-    today = today_local()
-    floor, goal = resolve_floor_and_goal(db, user_target, semester_id, today)
     status_target = float(floor)
     planning_target = float(user_target) if user_target > 0 else 85.0
 

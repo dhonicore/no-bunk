@@ -6,10 +6,9 @@ import { History } from '../pages/History';
 import { Dashboard } from '../components/dashboard/Dashboard';
 import { BottomNav } from '../components/dashboard/BottomNav';
 import {
-  fetchDashboard,
+  fetchHome,
   fetchTodayForecast,
   fetchSemesterForecast,
-  fetchUpcomingForecast,
   recordAttendance,
   deleteAttendance,
   patchUser,
@@ -17,7 +16,8 @@ import {
 import { invalidateCache } from '../lib/useCachedQuery';
 
 vi.mock('../lib/api', () => ({
-  fetchDashboard: vi.fn(),
+  fetchHome: vi.fn(),
+  mapDashboardResponse: vi.fn((raw) => raw),
   fetchTodayForecast: vi.fn(),
   fetchSemesterForecast: vi.fn(),
   fetchUpcomingForecast: vi.fn(),
@@ -213,6 +213,7 @@ beforeEach(() => {
   mockFetchMe();
   localStorage.clear();
   for (const key of [
+    'home',
     'dashboard',
     'today-forecast',
     'semester-forecast',
@@ -224,8 +225,15 @@ beforeEach(() => {
   }
   clearHistoryCache();
   vi.mocked(fetchSemesterForecast).mockResolvedValue(SEM_BOUNDS as never);
-  vi.mocked(fetchDashboard).mockResolvedValue(DASH_FIXTURE as never);
-  vi.mocked(fetchUpcomingForecast).mockResolvedValue({ days: [] } as never);
+  vi.mocked(fetchHome).mockResolvedValue({
+    dashboard: DASH_FIXTURE,
+    today: dayFixture('2026-09-20'),
+    semester: SEM_BOUNDS,
+    upcoming: { days: [] },
+    pending_yesterday: true,
+    yesterday_unmarked_count: 1,
+    yesterday_date: '2026-09-19',
+  } as never);
   vi.mocked(patchUser).mockResolvedValue(undefined);
   vi.mocked(recordAttendance).mockResolvedValue(undefined);
   vi.mocked(deleteAttendance).mockResolvedValue({ message: 'record deleted', deleted: true });
@@ -789,7 +797,7 @@ describe('complete yesterday deep link', () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
-    expect(vi.mocked(fetchDashboard)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetchHome)).toHaveBeenCalledTimes(1);
     dash1.unmount();
 
     renderHistory('/history?date=2026-09-20');
@@ -810,7 +818,7 @@ describe('complete yesterday deep link', () => {
         </AuthProvider>
       </MemoryRouter>,
     );
-    await waitFor(() => expect(vi.mocked(fetchDashboard)).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(vi.mocked(fetchHome)).toHaveBeenCalledTimes(2));
   });
 });
 

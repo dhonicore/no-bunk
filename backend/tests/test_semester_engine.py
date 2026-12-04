@@ -502,6 +502,9 @@ class _MemTable:
     def order(self, *args, **kwargs):
         return self
 
+    def limit(self, *a, **kw):
+        return self
+
     def execute(self):
         from types import SimpleNamespace
 

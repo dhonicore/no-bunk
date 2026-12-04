@@ -296,7 +296,6 @@
   .animate-in-delay-1 { animation-delay: 0.05s; }
   .animate-in-delay-2 { animation-delay: 0.10s; }
   .animate-in-delay-3 { animation-delay: 0.15s; }
-  .animate-in-delay-4 { animation-delay: 0.20s; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -304,7 +303,6 @@
   .animate-in-delay-1,
   .animate-in-delay-2,
   .animate-in-delay-3,
-  .animate-in-delay-4,
   .nb-page-enter,
   .nb-fade {
     animation: none !important;

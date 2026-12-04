@@ -17,6 +17,7 @@ from app.services.semester import (
     baseline_as_of_date,
     baseline_created_date,
     load_semester_context,
+    _safe_date,
 )
 from app.core.time import today_local
 
@@ -33,18 +34,19 @@ def _validate_user(db, user_id: str, claims: dict | None = None) -> dict:
 
 
 def _is_unique_violation(error: Exception) -> bool:
-    """Postgres 23505 — the only unique key on this INSERT is (user, subject, date)."""
+    """Postgres 23505 — the unique key on this INSERT is (user, subject, date, session_index)."""
     return getattr(error, "code", None) == "23505" or "23505" in str(error)
 
 
 def _parse_iso_date(value) -> _date | None:
-    """Parse an ISO date value (YYYY-MM-DD) → date, or None if unusable."""
+    """Parse an ISO date value (YYYY-MM-DD) → date, or None if unusable.
+
+    Canonicalised on ``semester._safe_date`` (single fromisoformat path);
+    truncates to the date part first so TIMESTAMPTZ strings still parse.
+    """
     if not value:
         return None
-    try:
-        return _date.fromisoformat(str(value)[:10])
-    except ValueError:
-        return None
+    return _safe_date(str(value)[:10])
 
 
 def _count_scheduled_classes(
@@ -208,6 +210,63 @@ def _check_baseline_overlap(db, user_id: str, subject_id: str, target_date: _dat
         )
 
 
+def _check_baseline_overlap_batched(
+    db, user_id: str, keys: list[tuple[str, _date]]
+) -> None:
+    """Batched version of _check_baseline_overlap: 1 query for N subjects.
+
+    Same fail-closed semantics and identical error messages as the
+    single-subject version — only the fetch is batched via
+    ``in_("subject_id", ids)``. Raises the first violation encountered
+    (sorted by subject_id for determinism).
+    """
+    if not keys:
+        return
+    subject_ids = sorted({sid for sid, _ in keys})
+    try:
+        rows = (
+            db.table("attendance_baselines")
+            .select("subject_id, as_of_date, created_at")
+            .eq("user_id", user_id)
+            .in_("subject_id", subject_ids)
+            .execute()
+        ).data or []
+    except Exception as e:
+        logger.warning("Batched baseline overlap check unavailable for user=%s: %s: %s",
+                       user_id, type(e).__name__, e)
+        raise HTTPException(
+            status_code=503,
+            detail="Attendance validation is temporarily unavailable. Please retry.",
+        )
+    by_subject = {r.get("subject_id"): r for r in rows if r.get("subject_id")}
+    for subject_id, target_date in sorted(keys):
+        row = by_subject.get(subject_id)
+        if not row:
+            continue
+        as_of = _parse_iso_date(row.get("as_of_date"))
+        if as_of is not None:
+            if target_date <= as_of:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Attendance for {target_date.isoformat()} is already covered by baseline (up to {as_of.isoformat()}). Use onboarding to adjust past attendance.",
+                )
+            continue
+        created = baseline_created_date(row.get("created_at"))
+        if created is None:
+            raise HTTPException(
+                status_code=400,
+                detail="This subject's baseline has no coverage date (legacy data). "
+                       "It must be backfilled before attendance can be recorded for it.",
+            )
+        if target_date < created:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Attendance for {target_date.isoformat()} predates this subject's baseline "
+                       f"(created {created.isoformat()}, coverage date missing). Recording it here "
+                       "could double-count against the baseline.",
+            )
+
+
 # ─── Baselines ───────────────────────────────────────────────
 
 
@@ -286,6 +345,28 @@ def set_baseline(
                 ),
             )
 
+    # Batched existence check: one SELECT for all subjects instead of one
+    # per baseline (N+1). Updates stay per-row (different values per subject);
+    # inserts stay bulk. No behavior change — same upsert semantics.
+    subject_ids = [b.subject_id for b in payload.baselines]
+    existing_by_subject: dict[str, str] = {}
+    if subject_ids:
+        try:
+            existing_rows = (
+                db.table("attendance_baselines")
+                .select("id, subject_id")
+                .eq("user_id", user_id)
+                .in_("subject_id", subject_ids)
+                .execute()
+            ).data or []
+            for r in existing_rows:
+                if r.get("subject_id") and r.get("id"):
+                    # First row wins; duplicates cannot exist (unique key).
+                    existing_by_subject.setdefault(r["subject_id"], r["id"])
+        except Exception as e:
+            logger.warning("Baseline existence batch lookup failed for user=%s: %s", user_id, e)
+            raise HTTPException(status_code=503, detail="Baseline save is temporarily unavailable. Please retry.")
+
     rows = []
     for b in payload.baselines:
         row = {
@@ -295,17 +376,11 @@ def set_baseline(
             "present": b.present,
             "as_of_date": as_of_date.isoformat(),
         }
-        existing = (
-            db.table("attendance_baselines")
-            .select("id")
-            .eq("user_id", user_id)
-            .eq("subject_id", b.subject_id)
-            .execute()
-        )
-        if existing.data:
+        existing_id = existing_by_subject.get(b.subject_id)
+        if existing_id:
             db.table("attendance_baselines").update(
                 {"conducted": b.conducted, "present": b.present, "as_of_date": as_of_date.isoformat()}
-            ).eq("id", existing.data[0]["id"]).execute()
+            ).eq("id", existing_id).execute()
         else:
             rows.append(row)
 
@@ -327,14 +402,30 @@ def get_baselines(
     user_id: str = Depends(get_current_user_id),
     db: Client = Depends(get_user_db),
 ):
+    # No embedded `subjects(...)` join: same PostgREST schema-cache risk as
+    # the old timetable/semester endpoint. Merge names in Python instead.
     result = (
         db.table("attendance_baselines")
         .select("id, user_id, subject_id, conducted, present, as_of_date, "
-                "created_at, updated_at, subjects(name, is_lab)")
+                "created_at, updated_at")
         .eq("user_id", user_id)
         .execute()
     )
-    return {"baselines": result.data}
+    baselines = result.data or []
+    try:
+        subjects_result = (
+            db.table("subjects")
+            .select("id, name, is_lab")
+            .in_("id", [b.get("subject_id") for b in baselines if b.get("subject_id")])
+            .execute()
+        )
+        subject_map = {s.get("id"): s for s in (subjects_result.data or [])}
+    except Exception:
+        subject_map = {}
+    for b in baselines:
+        subj = subject_map.get(b.get("subject_id"), {})
+        b["subjects"] = {"name": subj.get("name"), "is_lab": subj.get("is_lab", False)}
+    return {"baselines": baselines}
 
 
 # ─── Records ─────────────────────────────────────────────────
@@ -348,7 +439,14 @@ def mark_record(
     db: Client = Depends(get_user_db),
 ):
     """
-    Mark a single attendance record. Upserts by (user_id, subject_id, date).
+    Mark a single attendance record. Upserts by
+    (user_id, subject_id, date, session_index).
+
+    session_index = 0 is the day aggregate (current UI behavior, covers all
+    of the day's sessions for the subject). session_index >= 1 addresses a
+    single slot on a multi-session day (e.g. Friday Java x2). Clients must
+    use EITHER the aggregate OR slot rows for a given day, not both —
+    totals sum session_count across rows.
 
     Validates:
     - User exists
@@ -356,15 +454,6 @@ def mark_record(
     - Date has a scheduled class for user's section/batch
     - Date is not a holiday or off day
     - Status is present or absent
-
-    TODO(slot-level attendance) — OUT OF SCOPE FOR THE BASELINE FIX:
-    the (user_id, subject_id, date) key collapses two same-day sessions of
-    one subject into a single row. Friday has Java at 08:00-09:00 AND
-    11:20-12:20, so only one of them can ever be stored — this is why the
-    app can report 47 conducted where the ERP reports 48. Fixing it needs a
-    slot/session discriminator on attendance_records (schema change);
-    tracked separately — see tests/test_attendance_optimization.py::
-    test_multi_session_day_shares_single_record for the current contract.
     """
     # 1. Validate user
     user = _validate_user(db, user_id, get_auth_claims(request))
@@ -383,17 +472,20 @@ def mark_record(
 
     # 3. Validate subject + schedule using cached context (0 DB queries)
     _validate_subject_from_ctx(ctx, record.subject_id)
-    session_count = _validate_scheduled_from_ctx(
+    aggregate_count = _validate_scheduled_from_ctx(
         ctx, section, batch, record.subject_id, record.date
     )
+    # Slot rows cover exactly one session; the aggregate covers the day.
+    session_count = 1 if record.session_index > 0 else aggregate_count
 
-    # 4. Check if record already exists (upsert by user_id, subject_id, date)
+    # 4. Check if record already exists (upsert by user + subject + date + slot)
     existing = (
         db.table("attendance_records")
         .select("id")
         .eq("user_id", user_id)
         .eq("subject_id", record.subject_id)
         .eq("date", record.date.isoformat())
+        .eq("session_index", record.session_index)
         .execute()
     )
 
@@ -417,6 +509,7 @@ def mark_record(
                 "user_id": user_id,
                 "subject_id": record.subject_id,
                 "date": record.date.isoformat(),
+                "session_index": record.session_index,
                 "status": record.status.value,
                 "session_count": session_count,
             }).execute()
@@ -428,10 +521,11 @@ def mark_record(
             # from the caller's point of view.
             result = (
                 db.table("attendance_records")
-                .select("id, user_id, subject_id, date, status, session_count, created_at")
+                .select("id, user_id, subject_id, date, session_index, status, session_count, created_at")
                 .eq("user_id", user_id)
                 .eq("subject_id", record.subject_id)
                 .eq("date", record.date.isoformat())
+                .eq("session_index", record.session_index)
                 .execute()
             )
             if not result.data:
@@ -471,25 +565,29 @@ def mark_records_bulk(
         raise HTTPException(status_code=404, detail="Semester not found")
 
     # Validate all subjects + schedules using cached context (0 DB queries per record)
-    session_counts: dict[tuple[str, str], int] = {}
+    # Slot rows cover one session; the day aggregate covers the whole day.
+    session_counts: dict[tuple[str, str, int], int] = {}
     for r in payload.records:
         _validate_subject_from_ctx(ctx, r.subject_id)
-        session_counts[(r.subject_id, r.date.isoformat())] = _validate_scheduled_from_ctx(
+        aggregate = _validate_scheduled_from_ctx(
             ctx, section, batch, r.subject_id, r.date
+        )
+        session_counts[(r.subject_id, r.date.isoformat(), r.session_index)] = (
+            1 if r.session_index > 0 else aggregate
         )
 
     # Batch-fetch existing records for this user in one query instead of N queries
     dates = [r.date.isoformat() for r in payload.records]
     existing_records = (
         db.table("attendance_records")
-        .select("id, subject_id, date")
+        .select("id, subject_id, date, session_index")
         .eq("user_id", user_id)
         .in_("date", dates)
         .execute()
     ).data or []
 
     existing_map = {
-        (rec["subject_id"], rec["date"]): rec["id"]
+        (rec["subject_id"], rec["date"], int(rec.get("session_index", 0) or 0)): rec["id"]
         for rec in existing_records
     }
 
@@ -497,13 +595,22 @@ def mark_records_bulk(
     # existing row (and later duplicates of the same key inside this batch)
     # leave the conducted count unchanged — the single-record endpoint has
     # followed this rule since b63fc6f; bulk must agree.
-    checked_keys: set[tuple[str, str]] = set()
+    # Batched: one baselines query for all new subjects, not one per record.
+    # Overlap is per (subject, date); slots on the same day check once.
+    checked_slots: set[tuple[str, str, int]] = set()
+    checked_days: set[tuple[str, str]] = set()
+    new_keys: list[tuple[str, _date]] = []
     for r in payload.records:
-        key = (r.subject_id, r.date.isoformat())
-        if key in existing_map or key in checked_keys:
+        slot_key = (r.subject_id, r.date.isoformat(), r.session_index)
+        if slot_key in existing_map or slot_key in checked_slots:
             continue
-        checked_keys.add(key)
-        _check_baseline_overlap(db, user_id, r.subject_id, r.date)
+        checked_slots.add(slot_key)
+        day_key = (r.subject_id, r.date.isoformat())
+        if day_key in checked_days:
+            continue
+        checked_days.add(day_key)
+        new_keys.append((r.subject_id, r.date))
+    _check_baseline_overlap_batched(db, user_id, new_keys)
 
     # Batch upsert: separate into inserts and updates
     updates = []
@@ -515,7 +622,7 @@ def mark_records_bulk(
     seen_keys = {}
 
     for r in payload.records:
-        key = (r.subject_id, r.date.isoformat())
+        key = (r.subject_id, r.date.isoformat(), r.session_index)
         existing_id = existing_map.get(key)
 
         if existing_id:
@@ -540,6 +647,7 @@ def mark_records_bulk(
                 "user_id": user_id,
                 "subject_id": r.subject_id,
                 "date": r.date.isoformat(),
+                "session_index": r.session_index,
                 "status": r.status.value,
                 "session_count": session_counts[key],
             })
@@ -564,6 +672,7 @@ def delete_record(
     request: Request,
     user_id: str = Depends(get_current_user_id),
     db: Client = Depends(get_user_db),
+    session_index: int = 0,
 ):
     """
     Delete one attendance record (undo a mark), returning to Unmarked.
@@ -600,13 +709,14 @@ def delete_record(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
 
-    # 5. Delete scoped to the authenticated user
+    # 5. Delete scoped to the authenticated user (one slot; default 0 = aggregate)
     result = (
         db.table("attendance_records")
         .delete()
         .eq("user_id", user_id)
         .eq("subject_id", subject_id)
         .eq("date", target_date.isoformat())
+        .eq("session_index", session_index)
         .execute()
     )
 
@@ -625,7 +735,7 @@ def get_records(
 ):
     query = (
         db.table("attendance_records")
-        .select("id, user_id, subject_id, date, status, session_count, created_at")
+        .select("id, user_id, subject_id, date, session_index, status, session_count, created_at")
         .eq("user_id", user_id)
     )
     if subject_id:
@@ -650,7 +760,7 @@ def get_today_records(
 
     result = (
         db.table("attendance_records")
-        .select("subject_id, status, date")
+        .select("subject_id, status, date, session_index")
         .eq("user_id", user_id)
         .eq("date", d.isoformat())
         .execute()

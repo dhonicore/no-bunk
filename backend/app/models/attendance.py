@@ -38,19 +38,14 @@ class AttendanceBaselineBulk(BaseModel):
     baselines: list[AttendanceBaselineCreate] = Field(max_length=100)
 
 
-class AttendanceRecord(BaseModel):
-    id: str
-    user_id: str
-    subject_id: str
-    date: date
-    status: AttendanceStatus
-    created_at: datetime | None = None
-
-
 class AttendanceRecordCreate(BaseModel):
     subject_id: str = Field(min_length=1, max_length=64)
     date: date
     status: AttendanceStatus
+    # Slot discriminator for same-day double sessions (Friday Java x2).
+    # 0 = day aggregate (current UI behavior, covers all sessions);
+    # >= 1 = a single slot. Unique key is (user, subject, date, session_index).
+    session_index: int = Field(default=0, ge=0, le=7)
 
     @field_validator("status")
     @classmethod
@@ -64,29 +59,3 @@ class AttendanceRecordCreate(BaseModel):
 
 class AttendanceRecordBulk(BaseModel):
     records: list[AttendanceRecordCreate] = Field(max_length=100)
-
-
-class SubjectAttendanceStats(BaseModel):
-    subject_id: str
-    name: str
-    is_lab: bool
-    baseline_conducted: int
-    baseline_present: int
-    future_conducted: int
-    future_present: int
-    total_conducted: int
-    total_present: int
-    percentage: float
-    status: str  # safe / borderline / danger
-    can_bunk: int
-    needs: int
-
-
-class OverallAttendanceStats(BaseModel):
-    overall_percentage: float
-    total_conducted: int
-    total_present: int
-    total_bunks_left: int
-    danger_count: int
-    total_subjects: int
-    subjects: list[SubjectAttendanceStats]

@@ -24,19 +24,11 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from app.core.http_security import SECURITY_HEADERS
+
 _WINDOW_SECONDS = 60
 _WINDOW_MS = _WINDOW_SECONDS * 1000
 _MAX_TRACKED_CLIENTS = 10_000
-
-SECURITY_HEADERS = {
-    "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
-    "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": (
-        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
-    ),
-    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
-}
 
 # Atomic sliding-window counter. Members are unique so simultaneous requests
 # in the same millisecond are all counted. Keys expire to avoid unbounded

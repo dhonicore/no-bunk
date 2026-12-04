@@ -52,6 +52,7 @@ class _FakeTable:
         self._db = db
         self._table = table
         self._filters: dict = {}
+        self._in_filters: dict = {}
         self._insert_rows: list | None = None
         self._updates: dict | None = None
 
@@ -60,6 +61,13 @@ class _FakeTable:
 
     def eq(self, key, value):
         self._filters[key] = value
+        return self
+
+    def in_(self, key, values):
+        self._in_filters[key] = set(values)
+        return self
+
+    def limit(self, *a, **kw):
         return self
 
     def insert(self, rows):
@@ -77,7 +85,8 @@ class _FakeTable:
                 r.setdefault("id", f"fake-{len(rows)}-{r.get('subject_id', '')}")
                 rows.append(dict(r))
             return SimpleNamespace(data=[dict(r) for r in self._insert_rows])
-        matched = [r for r in rows if all(r.get(k) == v for k, v in self._filters.items())]
+        matched = [r for r in rows if all(r.get(k) == v for k, v in self._filters.items())
+                   and all(r.get(k) in vals for k, vals in self._in_filters.items())]
         if self._updates is not None:
             for r in matched:
                 r.update(self._updates)

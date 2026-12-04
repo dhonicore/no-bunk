@@ -20,12 +20,3 @@ class TimetableOverride(BaseModel):
     subject_id: UUID | None = None
     notes: str = ""
     created_at: datetime | None = None
-
-
-class TimetableOverrideCreate(BaseModel):
-    semester_id: str
-    override_date: date
-    override_type: OverrideType
-    target_day_of_week: int | None = Field(default=None, ge=0, le=6)
-    subject_id: UUID | None = None
-    notes: str = ""

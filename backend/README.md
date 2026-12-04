@@ -4,7 +4,7 @@ FastAPI service for the [NoBunk](../README.md) app. See the root README for prod
 
 ## Setup
 
-CI and local runs use Python 3.14. `.python-version` remains at 3.12.10 until Render's runtime is confirmed; the pinned dependencies allow both versions.
+CI and local runs use Python 3.14. `.python-version` is pinned to 3.14 to match CI; the pinned dependencies require 3.14.
 
 ```bash
 python -m venv .venv
@@ -35,6 +35,7 @@ Apply in order, once, on a fresh project:
 7. `010_record_session_count.sql` — required before the API writes `attendance_records.session_count`
 8. `011_drop_legacy_permissive_policies.sql` — removes **all** `dev_all_*` / `shared_all_*` policies, including `dev_all_users`, `dev_all_baselines` and `dev_all_records`
 9. `012_hardening.sql` — revokes TRUNCATE, forces RLS on user tables, caps `session_count`, and binds subjects to the user's semester
+10. `013_record_session_index.sql` — adds `attendance_records.session_index` and swaps the unique key to `(user, subject, date, session_index)`. **Back up `attendance_records` first**; apply during a maintenance window, before deploying the backend that writes it.
 
 `009` is safe to re-run, but it is **not sufficient recovery** if `004` was ever applied: it does not drop the three user-table dev policies. In that case run `011` (then re-run `009` if any `shared_read_*` policy was lost), and **re-apply `012` last**. `012` re-asserts every policy/grant/bound/trigger and is the authoritative final state, but it is order-dependent: deliberately re-running the quarantined `004` *after* `012` would recreate `dev_all_*` policies until `011`/`012` are applied again. `004` is dev-only and refuses to run without an explicit opt-in. Re-verify the live policy state with `scripts/verify_rls_policies.py` — passing tests do not prove the deployed database is safe.
 

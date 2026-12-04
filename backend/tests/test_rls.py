@@ -161,6 +161,9 @@ class _TableProxy:
         self._order_desc = desc
         return self
 
+    def limit(self, *a, **kw):
+        return self
+
     def insert(self, data):
         self._insert_data = data
         return self

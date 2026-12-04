@@ -16,6 +16,7 @@ def get_upcoming(semester_id: str):
         .select("title, date, category, notes")
         .eq("semester_id", semester_id)
         .order("date")
+        .limit(1000)
         .execute()
     )
 
@@ -24,6 +25,7 @@ def get_upcoming(semester_id: str):
         .select("date, name")
         .eq("semester_id", semester_id)
         .order("date")
+        .limit(500)
         .execute()
     )
 

@@ -182,6 +182,9 @@ class _FakeTable:
     def order(self, *a, **kw):
         return self
 
+    def limit(self, *a, **kw):
+        return self
+
     def insert(self, rows):
         self.insert_rows = rows if isinstance(rows, list) else [rows]
         return self
@@ -273,7 +276,7 @@ def test_bulk_update_allowed_on_baseline_covered_date():
     })
     db.store["attendance_records"].append({
         "id": "rec-1", "user_id": USER, "subject_id": MATH,
-        "date": "2026-09-14", "status": "present",
+        "date": "2026-09-14", "session_index": 0, "status": "present",
     })
     client = _client(db)
     try:
@@ -295,7 +298,7 @@ def test_baseline_resubmit_rejects_covered_records():
     db = _FakeDB(_store())
     db.store["attendance_records"].append({
         "id": "rec-1", "user_id": USER, "subject_id": MATH,
-        "date": "2026-09-10", "status": "present",
+        "date": "2026-09-10", "session_index": 0, "status": "present",
     })
     client = _client(db)
     try:
@@ -314,7 +317,7 @@ def test_insert_unique_conflict_becomes_upsert():
     db.hide_existing_once = True
     db.store["attendance_records"].append({
         "id": "rec-1", "user_id": USER, "subject_id": MATH,
-        "date": "2026-09-14", "status": "absent",
+        "date": "2026-09-14", "session_index": 0, "status": "absent",
     })
     req = AttendanceRecordCreate(subject_id=MATH, date=date(2026, 9, 14), status="present")
     with patch("app.routes.attendance.today_local", return_value=date(2026, 9, 14)), \

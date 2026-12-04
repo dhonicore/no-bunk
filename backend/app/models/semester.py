@@ -9,9 +9,3 @@ class SemesterConfig(BaseModel):
     end_date: date
     created_at: datetime | None = None
     updated_at: datetime | None = None
-
-
-class SemesterConfigCreate(BaseModel):
-    name: str
-    start_date: date
-    end_date: date

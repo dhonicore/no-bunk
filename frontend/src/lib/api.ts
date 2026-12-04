@@ -9,12 +9,10 @@ import type {
   SubjectAttendance,
   AttendanceStatus,
   DashboardResponse,
-  TodayScheduleResponse,
   ScheduledCountsResponse,
   SemesterForecastResponse,
   TodayForecastResponse,
   WeekTimetableResponse,
-  UpcomingResponse,
   UpcomingForecastResponse,
 } from "../types";
 import { getAccessToken } from "./auth";
@@ -121,33 +119,9 @@ export interface DashboardData {
   batch: string;
 }
 
-export interface TodayScheduleData {
-  date: string;
-  section: string;
-  batch: string | null;
-  isHoliday: boolean;
-  classes: Array<{
-    subjectName: string;
-    subjectId: string;
-    isLab: boolean;
-    startTime: string;
-    endTime: string;
-    room: string;
-    batch: string | null;
-  }>;
-}
-
-export interface TodayRecord {
-  subject_id: string;
-  status: string;
-  date: string;
-}
-
-export async function fetchDashboard(): Promise<DashboardData> {
-  const raw = await apiFetch<DashboardResponse & { subjects?: Record<string, unknown>[] }>(
-    `/api/dashboard`
-  );
-
+export function mapDashboardResponse(
+  raw: DashboardResponse & { subjects?: Record<string, unknown>[] },
+): DashboardData {
   const subjects = (raw.subjects ?? []).map(mapSubjectSubject);
 
   return {
@@ -168,25 +142,11 @@ export async function fetchDashboard(): Promise<DashboardData> {
   };
 }
 
-export async function fetchTodaySchedule(date?: string): Promise<TodayScheduleData> {
-  const qs = date ? `?target_date=${date}` : "";
-  const raw = await apiFetch<TodayScheduleResponse>(`/api/timetable/today${qs}`);
-
-  return {
-    date: String(raw.date ?? ""),
-    section: String(raw.section ?? ""),
-    batch: raw.batch ?? null,
-    isHoliday: Boolean(raw.is_holiday),
-    classes: (raw.classes ?? []).map((c) => ({
-      subjectName: String(c.subject_name ?? ""),
-      subjectId: String(c.subject_id ?? ""),
-      isLab: Boolean(c.is_lab),
-      startTime: String(c.start_time ?? ""),
-      endTime: String(c.end_time ?? ""),
-      room: String(c.room ?? ""),
-      batch: c.batch ?? null,
-    })),
-  };
+export async function fetchDashboard(): Promise<DashboardData> {
+  const raw = await apiFetch<DashboardResponse & { subjects?: Record<string, unknown>[] }>(
+    `/api/dashboard`
+  );
+  return mapDashboardResponse(raw);
 }
 
 // ── Forecast API (single engine verdicts; no math in TypeScript) ──
@@ -204,13 +164,6 @@ export async function fetchTodayForecast(date?: string): Promise<TodayForecastRe
 
 export async function fetchWeekTimetable(): Promise<WeekTimetableResponse> {
   return apiFetch<WeekTimetableResponse>(`/api/timetable/week`);
-}
-
-export async function fetchTodayRecords(date: string): Promise<TodayRecord[]> {
-  const raw = await apiFetch<{ date: string; records: TodayRecord[] }>(
-    `/api/attendance/records/today?target_date=${date}`
-  );
-  return raw.records ?? [];
 }
 
 export async function recordAttendance(
@@ -294,35 +247,24 @@ export async function setBaselines(
   });
 }
 
-// ── Upcoming API ─────────────────────────────────────────
-
-export async function fetchUpcoming(semesterId: string): Promise<UpcomingResponse> {
-  return apiFetch<UpcomingResponse>(`/api/upcoming/${semesterId}`);
-}
-
 // ── Batched upcoming forecast (single request, replaces 7× fetchTodayForecast) ──
 
 export async function fetchUpcomingForecast(days: number = 7): Promise<UpcomingForecastResponse> {
   return apiFetch<UpcomingForecastResponse>(`/api/forecast/upcoming?days=${days}`);
 }
 
-// ── User profile API ──────────────────────────────────────
+// ── Combined home payload (1 request replaces the dashboard fan-out) ──
 
-export interface UserProfileData {
-  name: string;
-  email: string;
-  section: string;
-  batch: string;
-  attendance_target: number;
+export interface HomeResponse {
+  dashboard: DashboardResponse;
+  today: TodayForecastResponse;
+  semester: SemesterForecastResponse;
+  upcoming: UpcomingForecastResponse;
+  pending_yesterday: boolean;
+  yesterday_unmarked_count: number;
+  yesterday_date: string;
 }
 
-export async function fetchUserProfile(): Promise<UserProfileData> {
-  const raw = await apiFetch<Record<string, unknown>>(`/api/users/me`);
-  return {
-    name: String(raw.name ?? ""),
-    email: String(raw.email ?? ""),
-    section: String(raw.section ?? ""),
-    batch: String(raw.batch ?? ""),
-    attendance_target: Number(raw.attendance_target ?? 85),
-  };
+export async function fetchHome(): Promise<HomeResponse> {
+  return apiFetch<HomeResponse>(`/api/home`);
 }
