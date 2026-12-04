@@ -2,6 +2,11 @@
 # Security-relevant minimums: fastapi>=0.115.3 (CVE-2024-47874),
 # PyJWT>=2.15.0 (JWKS redirect, empty HMAC key and OKP x/y confusion advisories).
 fastapi==0.165.0
+# Transitive pin: FastAPI 0.165.0's telemetry calls the pre-1.46
+# opentelemetry._logs.get_logger signature. 1.46.0 changed that signature
+# and breaks every request in CI with a TypeError. Remove this pin once
+# FastAPI supports opentelemetry-api 1.46+.
+opentelemetry-api==1.45.2
 starlette==1.10.0
 uvicorn[standard]==0.54.0
 pydantic==2.14.4
