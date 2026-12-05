@@ -17,7 +17,7 @@ interface FetchResult<T> {
 }
 
 const STALE_MS = 300_000; // 5 minutes — attendance changes infrequently
-const MAX_RETRIES = 3;
+const MAX_RETRIES = 2;
 const RETRY_DELAY_MS = 1000;
 
 /**
@@ -73,7 +73,11 @@ function bumpRemoteEpoch(): void {
 function getChannel(): BroadcastChannel | null {
   if (typeof BroadcastChannel === "undefined") return null;
   if (channel) return channel;
-  channel = new BroadcastChannel(CACHE_CHANNEL);
+  try {
+    channel = new BroadcastChannel(CACHE_CHANNEL);
+  } catch {
+    return null;
+  }
   channel.onmessage = (event: MessageEvent<CacheMessage>) => {
     const message = event.data;
     if (!message) return;

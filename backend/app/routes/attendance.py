@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core import db_ops
 from app.core.database import get_user_db
+from app.core.errors import DependencyIncompatible
 from app.core.auth import get_current_user_id, get_auth_claims
 from app.routes.users import ensure_user_exists
 from app.models.attendance import (
@@ -110,28 +111,34 @@ def _find_existing_record(
     """
     if _session_index_supported():
         try:
-            result = (
-                db.table("attendance_records")
-                .select("id, user_id, subject_id, date, session_index, status, session_count, created_at")
-                .eq("user_id", user_id)
-                .eq("subject_id", subject_id)
-                .eq("date", target_date.isoformat())
-                .eq("session_index", session_index)
-                .execute()
+            result = db_ops.read(
+                "find attendance record",
+                lambda: (
+                    db.table("attendance_records")
+                    .select("id, user_id, subject_id, date, session_index, status, session_count, created_at")
+                    .eq("user_id", user_id)
+                    .eq("subject_id", subject_id)
+                    .eq("date", target_date.isoformat())
+                    .eq("session_index", session_index)
+                    .execute()
+                ),
             )
             return result.data or []
-        except Exception as exc:
-            if not _is_missing_session_index_error(exc):
+        except DependencyIncompatible as exc:
+            if not _is_missing_session_index_error(exc.cause or exc):
                 raise
             _mark_session_index_unavailable()
 
-    result = (
-        db.table("attendance_records")
-        .select(_legacy_record_columns())
-        .eq("user_id", user_id)
-        .eq("subject_id", subject_id)
-        .eq("date", target_date.isoformat())
-        .execute()
+    result = db_ops.read(
+        "find legacy attendance record",
+        lambda: (
+            db.table("attendance_records")
+            .select(_legacy_record_columns())
+            .eq("user_id", user_id)
+            .eq("subject_id", subject_id)
+            .eq("date", target_date.isoformat())
+            .execute()
+        ),
     )
     return result.data or []
 
@@ -773,15 +780,18 @@ def mark_records_bulk(
     existing_records = None
     if supports_slots:
         try:
-            existing_records = (
-                db.table("attendance_records")
-                .select("id, subject_id, date, session_index")
-                .eq("user_id", user_id)
-                .in_("date", dates)
-                .execute()
+            existing_records = db_ops.read(
+                "load existing attendance records",
+                lambda: (
+                    db.table("attendance_records")
+                    .select("id, subject_id, date, session_index")
+                    .eq("user_id", user_id)
+                    .in_("date", dates)
+                    .execute()
+                ),
             ).data or []
-        except Exception as exc:
-            if not _is_missing_session_index_error(exc):
+        except DependencyIncompatible as exc:
+            if not _is_missing_session_index_error(exc.cause or exc):
                 raise
             _mark_session_index_unavailable()
             supports_slots = False
@@ -791,12 +801,15 @@ def mark_records_bulk(
                     detail="Per-session attendance is unavailable until the database migration is applied.",
                 )
     if existing_records is None:
-        existing_records = (
-            db.table("attendance_records")
-            .select("id, subject_id, date")
-            .eq("user_id", user_id)
-            .in_("date", dates)
-            .execute()
+        existing_records = db_ops.read(
+            "load legacy attendance records",
+            lambda: (
+                db.table("attendance_records")
+                .select("id, subject_id, date")
+                .eq("user_id", user_id)
+                .in_("date", dates)
+                .execute()
+            ),
         ).data or []
         for rec in existing_records:
             rec["session_index"] = 0
@@ -945,28 +958,34 @@ def get_records(
     records = None
     if supports_slots:
         try:
-            query = (
-                db.table("attendance_records")
-                .select("id, user_id, subject_id, date, session_index, status, session_count, created_at")
-                .eq("user_id", user_id)
-            )
-            if subject_id:
-                query = query.eq("subject_id", subject_id)
-            records = query.order("date", desc=True).execute().data or []
-        except Exception as exc:
-            if not _is_missing_session_index_error(exc):
+            def _query():
+                query = (
+                    db.table("attendance_records")
+                    .select("id, user_id, subject_id, date, session_index, status, session_count, created_at")
+                    .eq("user_id", user_id)
+                )
+                if subject_id:
+                    query = query.eq("subject_id", subject_id)
+                return query.order("date", desc=True).execute()
+
+            records = db_ops.read("list attendance records", _query).data or []
+        except DependencyIncompatible as exc:
+            if not _is_missing_session_index_error(exc.cause or exc):
                 raise
             _mark_session_index_unavailable()
             supports_slots = False
     if records is None:
-        query = (
-            db.table("attendance_records")
-            .select(_legacy_record_columns())
-            .eq("user_id", user_id)
-        )
-        if subject_id:
-            query = query.eq("subject_id", subject_id)
-        records = query.order("date", desc=True).execute().data or []
+        def _legacy_query():
+            query = (
+                db.table("attendance_records")
+                .select(_legacy_record_columns())
+                .eq("user_id", user_id)
+            )
+            if subject_id:
+                query = query.eq("subject_id", subject_id)
+            return query.order("date", desc=True).execute()
+
+        records = db_ops.read("list legacy attendance records", _legacy_query).data or []
         for rec in records:
             rec.setdefault("session_index", 0)
     return {"records": records}
@@ -990,25 +1009,31 @@ def get_today_records(
     records = None
     if supports_slots:
         try:
-            records = (
-                db.table("attendance_records")
-                .select("subject_id, status, date, session_index")
-                .eq("user_id", user_id)
-                .eq("date", d.isoformat())
-                .execute()
+            records = db_ops.read(
+                "list today's attendance records",
+                lambda: (
+                    db.table("attendance_records")
+                    .select("subject_id, status, date, session_index")
+                    .eq("user_id", user_id)
+                    .eq("date", d.isoformat())
+                    .execute()
+                ),
             ).data or []
-        except Exception as exc:
-            if not _is_missing_session_index_error(exc):
+        except DependencyIncompatible as exc:
+            if not _is_missing_session_index_error(exc.cause or exc):
                 raise
             _mark_session_index_unavailable()
             supports_slots = False
     if records is None:
-        records = (
-            db.table("attendance_records")
-            .select("subject_id, status, date")
-            .eq("user_id", user_id)
-            .eq("date", d.isoformat())
-            .execute()
+        records = db_ops.read(
+            "list today's legacy attendance records",
+            lambda: (
+                db.table("attendance_records")
+                .select("subject_id, status, date")
+                .eq("user_id", user_id)
+                .eq("date", d.isoformat())
+                .execute()
+            ),
         ).data or []
         for rec in records:
             rec.setdefault("session_index", 0)

@@ -1,9 +1,12 @@
 -- NoBunk V2 — Database-boundary business rules (014)
 --
--- Run AFTER 013. This migration closes the direct-PostgREST bypass: a client
--- holding the publishable key and a valid user JWT can reach PostgREST
--- directly, so RLS alone is not enough to enforce attendance rules. The
--- triggers below mirror the FastAPI write path at the database boundary:
+-- Run AFTER 012. It is pre-013 compatible and may be applied before or after
+-- 013: the attendance trigger reads session_index from the row JSON and treats
+-- a missing column as the aggregate path. This migration closes the direct-
+-- PostgREST bypass: a client holding the publishable key and a valid user JWT
+-- can reach PostgREST directly, so RLS alone is not enough to enforce
+-- attendance rules. The triggers below mirror the FastAPI write path at the
+-- database boundary:
 --
 --   * attendance_records: date must be a real scheduled session for the
 --     user's section/batch, not a holiday/blackout, not covered by the

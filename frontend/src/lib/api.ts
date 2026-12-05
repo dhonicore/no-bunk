@@ -28,7 +28,7 @@ const API_BASE = import.meta.env.VITE_API_BASE ?? (import.meta.env.PROD ? "https
 // browser gives up slightly earlier so the UI can show an actionable error
 // instead of waiting for a platform gateway timeout.
 const API_TIMEOUT_MS = Number(import.meta.env.VITE_API_TIMEOUT_MS ?? 15000);
-const GET_RETRY_ATTEMPTS = 3;
+const GET_RETRY_ATTEMPTS = 2;
 const RETRY_BASE_MS = 300;
 const RETRY_MAX_MS = 5000;
 

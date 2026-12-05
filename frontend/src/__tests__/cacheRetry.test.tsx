@@ -22,7 +22,7 @@ describe('cached query retry policy', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10000);
     });
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenCalledTimes(2);
     expect(result.current.error).not.toBeNull();
   });
 });

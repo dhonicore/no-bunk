@@ -1,5 +1,6 @@
 from datetime import date
 from fastapi import APIRouter
+from app.core import db_ops
 from app.core.database import get_db
 from app.core.time import today_local
 
@@ -11,27 +12,33 @@ def get_upcoming(semester_id: str):
     db = get_db()
     today = today_local()
 
-    events_result = (
-        db.table("events")
-        .select("title, date, category, notes")
-        .eq("semester_id", semester_id)
-        .order("date")
-        .limit(1000)
-        .execute()
+    events_result = db_ops.read(
+        "list upcoming events",
+        lambda: (
+            db.table("events")
+            .select("title, date, category, notes")
+            .eq("semester_id", semester_id)
+            .order("date")
+            .limit(1000)
+            .execute()
+        ),
     )
 
-    holidays_result = (
-        db.table("holidays")
-        .select("date, name")
-        .eq("semester_id", semester_id)
-        .order("date")
-        .limit(500)
-        .execute()
+    holidays_result = db_ops.read(
+        "list upcoming holidays",
+        lambda: (
+            db.table("holidays")
+            .select("date, name")
+            .eq("semester_id", semester_id)
+            .order("date")
+            .limit(500)
+            .execute()
+        ),
     )
 
     items = []
 
-    for e in events_result.data:
+    for e in events_result.data or []:
         event_date = e["date"]
         if isinstance(event_date, str):
             event_date = date.fromisoformat(event_date)
@@ -55,7 +62,7 @@ def get_upcoming(semester_id: str):
                 item["end_date"] = end_date_str
         items.append(item)
 
-    for h in holidays_result.data:
+    for h in holidays_result.data or []:
         hol_date = h["date"]
         if isinstance(hol_date, str):
             hol_date = date.fromisoformat(hol_date)

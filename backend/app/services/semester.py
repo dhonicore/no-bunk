@@ -499,11 +499,15 @@ def _load_semester_context_from_db(db, semester_id: str) -> SemesterContext:
     def _fetch_overrides():
         data = _read(
             "timetable_overrides",
-            "override_date, override_type, target_day_of_week, subject_id",
+            "id, override_date, override_type, target_day_of_week, subject_id, created_at",
         )
         for o in data:
             if isinstance(o.get("override_date"), str):
                 o["override_date"] = _to_date(o["override_date"])
+        # Deterministic conflict resolution: the DB trigger resolves multiple
+        # replace_day rows by (created_at, id); the engine must use the same
+        # order instead of relying on PostgREST's physical row order.
+        data.sort(key=lambda o: (str(o.get("created_at") or ""), str(o.get("id") or "")))
         return data
 
     def _fetch_events():
