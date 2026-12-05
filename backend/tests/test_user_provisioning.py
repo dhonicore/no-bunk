@@ -82,6 +82,14 @@ class _FakeTable:
         self._in_filters[key] = set(values)
         return self
 
+    def lte(self, key, value):
+        self._filters.setdefault("__lte__", {})[key] = value
+        return self
+
+    def gte(self, key, value):
+        self._filters.setdefault("__gte__", {})[key] = value
+        return self
+
     def order(self, *args, **kwargs):
         return self
 
@@ -104,9 +112,15 @@ class _FakeTable:
         rows = self._db.store.setdefault(self._table, [])
 
         def _matched(rs):
+            lte = self._filters.get("__lte__", {})
+            gte = self._filters.get("__gte__", {})
+            plain = {k: v for k, v in self._filters.items()
+                     if k not in ("__lte__", "__gte__")}
             return [r for r in rs
-                    if all(r.get(k) == v for k, v in self._filters.items())
-                    and all(r.get(k) in vals for k, vals in self._in_filters.items())]
+                    if all(r.get(k) == v for k, v in plain.items())
+                    and all(r.get(k) in vals for k, vals in self._in_filters.items())
+                    and all(str(r.get(k)) <= str(v) for k, v in lte.items())
+                    and all(str(r.get(k)) >= str(v) for k, v in gte.items())]
 
         if self._insert_rows is not None:
             if self._db.on_insert is not None:

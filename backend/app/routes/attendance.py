@@ -4,6 +4,7 @@ from datetime import date as _date
 from types import SimpleNamespace
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
+from app.core import db_ops
 from app.core.database import get_user_db
 from app.core.auth import get_current_user_id, get_auth_claims
 from app.routes.users import ensure_user_exists
@@ -215,16 +216,13 @@ def _count_scheduled_classes(
     """
     if through is None:
         through = today_local()
-    try:
-        ctx = load_semester_context(db, semester_id)
-    except ValueError:
-        return {}
+    # The caller already loaded this context; a failure here is a dependency
+    # failure, never "zero scheduled classes" (which would silently reject or
+    # accept a baseline against incomplete data).
+    ctx = load_semester_context(db, semester_id)
     if through < ctx.start_date:
         return {}
-    try:
-        return ctx.past_counts(section, batch, through)
-    except Exception:
-        return {}
+    return ctx.past_counts(section, batch, through)
 
 
 def _validate_subject_from_ctx(ctx: SemesterContext, subject_id: str) -> dict:
@@ -483,12 +481,15 @@ def set_baseline(
         # Re-submitting with a later cutoff would silently exclude any
         # records already logged in between (count_records_after_cutoffs
         # drops record.date <= cutoff). Refuse instead of losing them.
-        records = (
-            db.table("attendance_records")
-            .select("id, date")
-            .eq("user_id", user_id)
-            .eq("subject_id", b.subject_id)
-            .execute()
+        records = db_ops.read(
+            "load baseline overlap records",
+            lambda: (
+                db.table("attendance_records")
+                .select("id, date")
+                .eq("user_id", user_id)
+                .eq("subject_id", b.subject_id)
+                .execute()
+            ),
         ).data or []
         covered = [
             r for r in records
@@ -511,21 +512,20 @@ def set_baseline(
     subject_ids = [b.subject_id for b in payload.baselines]
     existing_by_subject: dict[str, str] = {}
     if subject_ids:
-        try:
-            existing_rows = (
+        existing_rows = db_ops.read(
+            "load existing baselines",
+            lambda: (
                 db.table("attendance_baselines")
                 .select("id, subject_id")
                 .eq("user_id", user_id)
                 .in_("subject_id", subject_ids)
                 .execute()
-            ).data or []
-            for r in existing_rows:
-                if r.get("subject_id") and r.get("id"):
-                    # First row wins; duplicates cannot exist (unique key).
-                    existing_by_subject.setdefault(r["subject_id"], r["id"])
-        except Exception as e:
-            logger.warning("Baseline existence batch lookup failed for user=%s: %s", user_id, e)
-            raise HTTPException(status_code=503, detail="Baseline save is temporarily unavailable. Please retry.")
+            ),
+        ).data or []
+        for r in existing_rows:
+            if r.get("subject_id") and r.get("id"):
+                # First row wins; duplicates cannot exist (unique key).
+                existing_by_subject.setdefault(r["subject_id"], r["id"])
 
     rows = []
     for b in payload.baselines:
@@ -538,21 +538,30 @@ def set_baseline(
         }
         existing_id = existing_by_subject.get(b.subject_id)
         if existing_id:
-            db.table("attendance_baselines").update(
-                {"conducted": b.conducted, "present": b.present, "as_of_date": as_of_date.isoformat()}
-            ).eq("id", existing_id).execute()
+            db_ops.write(
+                "update attendance baseline",
+                lambda existing_id=existing_id, b=b: (
+                    db.table("attendance_baselines").update(
+                        {"conducted": b.conducted, "present": b.present, "as_of_date": as_of_date.isoformat()}
+                    ).eq("id", existing_id).execute()
+                ),
+            )
         else:
             rows.append(row)
 
     if rows:
-        db.table("attendance_baselines").insert(rows).execute()
+        db_ops.write(
+            "insert attendance baselines",
+            lambda: db.table("attendance_baselines").insert(rows).execute(),
+        )
 
     # Only a successful baseline save marks the account onboarded. Clients
-    # cannot flip this flag through PATCH /api/users/me.
-    try:
-        db.table("users").update({"onboarded": True}).eq("id", user_id).execute()
-    except Exception as e:
-        logger.warning("Failed to mark user %s onboarded: %s", user_id, e)
+    # cannot flip this flag through PATCH /api/users/me. A failure here is
+    # returned to the client (the retry is safe: baselines are upserts).
+    db_ops.write(
+        "mark user onboarded",
+        lambda: db.table("users").update({"onboarded": True}).eq("id", user_id).execute(),
+    )
 
     return {"message": "baselines set", "count": len(payload.baselines)}
 
@@ -564,24 +573,34 @@ def get_baselines(
 ):
     # No embedded `subjects(...)` join: same PostgREST schema-cache risk as
     # the old timetable/semester endpoint. Merge names in Python instead.
-    result = (
-        db.table("attendance_baselines")
-        .select("id, user_id, subject_id, conducted, present, as_of_date, "
-                "created_at, updated_at")
-        .eq("user_id", user_id)
-        .execute()
+    result = db_ops.read(
+        "load attendance baselines",
+        lambda: (
+            db.table("attendance_baselines")
+            .select("id, user_id, subject_id, conducted, present, as_of_date, "
+                    "created_at, updated_at")
+            .eq("user_id", user_id)
+            .execute()
+        ),
     )
     baselines = result.data or []
-    try:
-        subjects_result = (
-            db.table("subjects")
-            .select("id, name, is_lab")
-            .in_("id", [b.get("subject_id") for b in baselines if b.get("subject_id")])
-            .execute()
+    subject_ids = [b.get("subject_id") for b in baselines if b.get("subject_id")]
+    subject_map: dict = {}
+    if subject_ids:
+        # Names are display data, but a failed read must not silently return
+        # baselines with missing subject names: History uses this payload to
+        # gate edits, and a partial payload is indistinguishable from a
+        # subject that no longer exists.
+        subjects_result = db_ops.read(
+            "load baseline subjects",
+            lambda: (
+                db.table("subjects")
+                .select("id, name, is_lab")
+                .in_("id", subject_ids)
+                .execute()
+            ),
         )
         subject_map = {s.get("id"): s for s in (subjects_result.data or [])}
-    except Exception:
-        subject_map = {}
     for b in baselines:
         subj = subject_map.get(b.get("subject_id"), {})
         b["subjects"] = {"name": subj.get("name"), "is_lab": subj.get("is_lab", False)}

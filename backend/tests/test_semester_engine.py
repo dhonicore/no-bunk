@@ -38,6 +38,7 @@ from types import SimpleNamespace
 
 import httpx
 
+from app.core.errors import DependencyUnavailable
 from app.services import attendance as engine
 from app.services.semester import SemesterContext
 
@@ -922,8 +923,9 @@ def test_fetch_holidays_repeated_failure_propagates():
     try:
         _load_semester_context_from_db(db, "test-sem")
         assert False, "Expected exception to be raised"
-    except httpx.RequestError as e:
-        assert "Transient failure on holidays" in str(e)
+    except DependencyUnavailable as e:
+        assert isinstance(e.cause, httpx.RequestError)
+        assert "Transient failure on holidays" in str(e.cause)
 
 
 def test_semester_context_holiday_failure_propagates():
@@ -940,6 +942,6 @@ def test_semester_context_holiday_failure_propagates():
         # If we get here, the context was created - check it doesn't have empty holidays
         # This should not happen with the fix
         assert False, f"Expected exception, but got context with holidays={ctx.holidays}"
-    except httpx.RequestError:
-        # Expected - exception propagated
+    except DependencyUnavailable:
+        # Expected - exception propagated as a typed dependency failure
         pass

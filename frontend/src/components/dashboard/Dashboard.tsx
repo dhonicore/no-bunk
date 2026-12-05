@@ -171,11 +171,12 @@ export function Dashboard() {
     user?.attendance_target ??
     85;
 
-  // Stale while the target save is in flight or the dashboard has not yet
-  // come back with the chosen value. That makes the dimmed numbers and the
-  // "Updating forecast…" flag tell the truth: they stay up for exactly as
-  // long as what is on screen still reflects the previous target.
-  const forecastStale = savingTarget || pendingTarget !== null;
+  // Stale while the target save is in flight, the dashboard has not yet
+  // come back with the chosen value, or the last refresh failed. Stale data
+  // must never drive a "safe to bunk" verdict: the cards fall back to the
+  // unknown tone and the banner below offers an explicit retry.
+  const forecastStale =
+    savingTarget || pendingTarget !== null || homeQuery.stale;
 
   // Optimistic target is held until the dashboard refetch CONFIRMS it.
   // Clearing it on PATCH success (the old behaviour) made effectiveTarget
@@ -534,6 +535,31 @@ export function Dashboard() {
         section={today.section}
         batch={today.batch ?? ""}
       />
+
+      {homeQuery.stale && (
+        <section className="px-4 mb-4" aria-label="Stale data">
+          <div
+            role="status"
+            className="nb-card-static px-4 py-3 flex items-center justify-between gap-3"
+          >
+            <span className="min-w-0">
+              <span className="text-[12px] font-semibold text-warn block leading-tight">
+                Showing last known data
+              </span>
+              <span className="text-[11px] text-ink-faint">
+                Live attendance couldn&apos;t be refreshed, so bunk verdicts are paused.
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => homeQuery.refetch()}
+              className="nb-btn nb-focusable nb-btn-primary px-4 text-[12px] flex-shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Attendance overview */}
       <section className="px-4 mb-5">

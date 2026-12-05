@@ -3,27 +3,37 @@ Target resolution service.
 
 Computes the floor (enforced minimum) and goal (user preference) from
 phase config and user settings.
+
+A failed phase read is a dependency failure, not "no active phase": silently
+falling back to the user's target would change eligibility status and could
+show a student as safe when the phase floor is higher.
 """
 
 from datetime import date as _date
 from supabase import Client
 
+from app.core import db_ops
+
 
 def _fetch_active_phase_by_date(db: Client, semester_id: str, target_date: _date) -> dict | None:
-    """Return the phase whose date range contains target_date, or None."""
-    try:
-        result = (
+    """Return the phase whose date range contains target_date, or None.
+
+    A legitimate empty result (no phase configured for this date) returns
+    None. A failed read raises a typed dependency error.
+    """
+    result = db_ops.read(
+        "load active phase",
+        lambda: (
             db.table("phases")
             .select("name, start_date, end_date, target_pct")
             .eq("semester_id", semester_id)
             .lte("start_date", target_date.isoformat())
             .gte("end_date", target_date.isoformat())
             .execute()
-        )
-        if result.data:
-            return result.data[0]
-    except Exception:
-        pass
+        ),
+    )
+    if result.data:
+        return result.data[0]
     return None
 
 

@@ -1,7 +1,11 @@
+from collections import OrderedDict
 from hashlib import sha256
 from logging import getLogger
+from threading import Lock
+from time import monotonic
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import Request, HTTPException, Depends
 from supabase import create_client, Client
 from supabase.lib.client_options import SyncClientOptions
@@ -12,6 +16,20 @@ logger = getLogger(__name__)
 
 _client: Client | None = None
 _config_diag_logged = False
+
+# One process-wide HTTP connection pool. Every Supabase client (public and
+# per-user) shares it, so requests reuse TLS connections instead of paying a
+# new handshake per call. Per-client Authorization headers still live on the
+# Supabase client, never on this shared transport.
+_http_client: httpx.Client | None = None
+_http_lock = Lock()
+
+# Bounded cache of user-scoped Supabase clients keyed by a hash of the JWT.
+# Tokens are already held in memory for the request; the cache avoids
+# rebuilding a client (and its PostgREST/auth wrappers) on every request.
+# Entries expire with the token TTL and are evicted LRU.
+_user_clients: OrderedDict[str, tuple[float, Client]] = OrderedDict()
+_user_clients_lock = Lock()
 
 
 def _log_supabase_config_once() -> None:
@@ -45,6 +63,47 @@ def _log_supabase_config_once() -> None:
         logger.warning("supabase config diag failed: %s: %s", type(e).__name__, e)
 
 
+def _get_http_client() -> httpx.Client:
+    """Return the shared, bounded HTTP transport for Supabase calls."""
+    global _http_client
+    if _http_client is None:
+        with _http_lock:
+            if _http_client is None:
+                settings = get_settings()
+                _http_client = httpx.Client(
+                    timeout=httpx.Timeout(
+                        connect=settings.db_connect_timeout,
+                        read=settings.db_read_timeout,
+                        write=settings.db_write_timeout,
+                        pool=settings.db_pool_timeout,
+                    ),
+                    limits=httpx.Limits(
+                        max_connections=64,
+                        max_keepalive_connections=24,
+                        keepalive_expiry=30.0,
+                    ),
+                    follow_redirects=False,
+                )
+    return _http_client
+
+
+def _client_options(headers: dict[str, str] | None = None) -> SyncClientOptions:
+    settings = get_settings()
+    return SyncClientOptions(
+        headers=headers or {},
+        postgrest_client_timeout=httpx.Timeout(
+            connect=settings.db_connect_timeout,
+            read=settings.db_read_timeout,
+            write=settings.db_write_timeout,
+            pool=settings.db_pool_timeout,
+        ),
+        # Retries are owned by app.core.db_ops so reads and writes have
+        # different policies. The transport must not replay writes.
+        postgrest_client_retry=False,
+        httpx_client=_get_http_client(),
+    )
+
+
 def get_db() -> Client:
     """Return the singleton Supabase client using the anon/publishable key.
 
@@ -60,7 +119,11 @@ def get_db() -> Client:
                 "SUPABASE_URL and SUPABASE_KEY must be set in .env"
             )
         _log_supabase_config_once()
-        _client = create_client(settings.supabase_url, settings.supabase_key)
+        _client = create_client(
+            settings.supabase_url,
+            settings.supabase_key,
+            _client_options(),
+        )
     return _client
 
 
@@ -68,7 +131,7 @@ def get_user_db(
     request: Request,
     _user_id: str = Depends(get_current_user_id),
 ) -> Client:
-    """Create a per-request Supabase client authenticated as the requesting user.
+    """Return a per-request Supabase client authenticated as the requesting user.
 
     The user's JWT (stored on request.state.access_token by get_current_user_id)
     is forwarded to PostgREST via the Authorization header.  This lets Supabase
@@ -88,16 +151,43 @@ def get_user_db(
             detail="Access token not available",
         )
 
-    options = SyncClientOptions(
-        headers={
-            "Authorization": f"Bearer {token}",
-        }
-    )
+    key = sha256(token.encode()).hexdigest()
+    now = monotonic()
+    ttl = max(1.0, settings.db_client_cache_ttl)
+    with _user_clients_lock:
+        entry = _user_clients.get(key)
+        if entry is not None:
+            created, client = entry
+            if now - created < ttl:
+                _user_clients.move_to_end(key)
+                return client
+            _user_clients.pop(key, None)
+
     _log_supabase_config_once()
-    return create_client(settings.supabase_url, settings.supabase_key, options)
+    client = create_client(
+        settings.supabase_url,
+        settings.supabase_key,
+        _client_options({"Authorization": f"Bearer {token}"}),
+    )
+    with _user_clients_lock:
+        _user_clients[key] = (now, client)
+        _user_clients.move_to_end(key)
+        max_size = max(1, settings.db_client_cache_size)
+        while len(_user_clients) > max_size:
+            _user_clients.popitem(last=False)
+    return client
 
 
 def reset_db() -> None:
-    """Reset the cached client. Useful for testing or reconnection."""
-    global _client
+    """Reset cached clients. Useful for testing or reconnection."""
+    global _client, _http_client
+    with _user_clients_lock:
+        _user_clients.clear()
+    with _http_lock:
+        client, _http_client = _http_client, None
     _client = None
+    if client is not None:
+        try:
+            client.close()
+        except Exception:
+            pass

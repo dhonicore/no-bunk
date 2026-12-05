@@ -44,6 +44,27 @@ class Settings(BaseSettings):
     rate_limit_redis_prefix: str = "nobunk:rl:"
     # Request bodies are bounded before JSON parsing (413 on larger bodies).
     max_request_body_bytes: int = 65_536
+
+    # ── Dependency deadlines and retries ──────────────────────
+    # Every PostgREST call is bounded. Budgets are deliberately below the
+    # platform's request timeout so the API returns a typed 503 instead of
+    # being killed with an opaque gateway error. Reads may retry transient
+    # failures; writes never do (attendance mutations are reconciled, not
+    # replayed).
+    db_connect_timeout: float = 3.0
+    db_read_timeout: float = 8.0
+    db_write_timeout: float = 8.0
+    db_pool_timeout: float = 3.0
+    db_read_attempts: int = 2
+    db_retry_base_delay: float = 0.15
+    db_retry_max_delay: float = 0.6
+    # Bounded per-token Supabase client cache. Reusing one httpx connection
+    # pool avoids a fresh TLS handshake to Supabase on every request.
+    db_client_cache_size: int = 64
+    db_client_cache_ttl: float = 300.0
+    # Total request budget advertised to clients (seconds). The frontend
+    # uses a slightly larger AbortController deadline.
+    request_timeout_seconds: float = 20.0
     # Observability (both optional; empty = disabled, no crash in tests).
     # SENTRY_DSN enables server error reporting (free tier). SERVER_TIMING
     # adds a `Server-Timing` response header with total request time, which

@@ -3,6 +3,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
+from app.core.errors import DependencyError
 from app.core.auth import get_current_user_id, get_auth_claims
 from app.routes.users import ensure_user_exists
 from app.models.user import CohortUpdate
@@ -63,8 +64,10 @@ def set_cohort(
             .eq("id", user_id)
             .execute()
         )
+    except DependencyError:
+        raise
     except Exception as e:
-        logger.warning("Failed to save cohort for %s: %s", user_id, e)
+        logger.warning("Failed to save cohort for %s: %s", user_id, type(e).__name__)
         raise HTTPException(status_code=500, detail="Failed to save cohort")
     if result.data:
         return {"section": payload.section, "batch": payload.batch}

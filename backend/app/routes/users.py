@@ -2,7 +2,9 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
+from app.core import db_ops
 from app.core.database import get_user_db
+from app.core.errors import DependencyError
 from app.core.auth import get_current_user_id, get_auth_claims
 from app.models.user import UserPatch
 
@@ -38,16 +40,21 @@ def _is_email_conflict(error: Exception) -> bool:
 
 
 def _latest_semester_id(db) -> str | None:
-    """Return the most recently created semester, or None if there are none."""
-    try:
-        result = (
+    """Return the most recently created semester, or None if there are none.
+
+    A failed read raises: provisioning a user with ``semester_id = NULL``
+    because the lookup failed would leave them unable to use the product and
+    is indistinguishable from "no semester exists".
+    """
+    result = db_ops.read(
+        "load latest semester",
+        lambda: (
             db.table("semester_config")
             .select("id")
             .order("created_at", desc=True)
             .execute()
-        )
-    except Exception:
-        return None
+        ),
+    )
     rows = result.data or []
     return rows[0]["id"] if rows else None
 
@@ -97,10 +104,13 @@ def ensure_user_exists(db, user_id: str, claims: dict) -> dict:
     authenticated user's id.
     """
     try:
-        result = db.table("users").select(USER_COLUMNS).eq("id", user_id).execute()
+        result = db_ops.read(
+            "load user",
+            lambda: db.table("users").select(USER_COLUMNS).eq("id", user_id).execute(),
+        )
     except Exception as e:
-        logger.warning("ensure_user_exists SELECT failed for %s: %s", user_id, e)
-        raise HTTPException(status_code=500, detail="Failed to fetch user")
+        logger.warning("ensure_user_exists SELECT failed for %s: %s", user_id, type(e).__name__)
+        raise
     if result.data:
         return result.data[0]
 
@@ -126,10 +136,13 @@ def ensure_user_exists(db, user_id: str, claims: dict) -> dict:
         insert_error = e  # concurrent request may have inserted first — re-read below
 
     try:
-        result = db.table("users").select(USER_COLUMNS).eq("id", user_id).execute()
+        result = db_ops.read(
+            "re-read user",
+            lambda: db.table("users").select(USER_COLUMNS).eq("id", user_id).execute(),
+        )
     except Exception as e:
-        logger.warning("ensure_user_exists re-read failed for %s: %s", user_id, e)
-        raise HTTPException(status_code=500, detail="Failed to fetch user")
+        logger.warning("ensure_user_exists re-read failed for %s: %s", user_id, type(e).__name__)
+        raise
     if result.data:
         return result.data[0]
     logger.warning("provisioning failed for %s: insert error: %s", user_id, insert_error)
@@ -162,16 +175,26 @@ def patch_user(
         return {"message": "no changes"}
     ensure_user_exists(db, user_id, get_auth_claims(request))
     try:
-        result = db.table("users").update(updates).eq("id", user_id).execute()
+        result = db_ops.write(
+            "update user",
+            lambda: db.table("users").update(updates).eq("id", user_id).execute(),
+        )
+    except DependencyError:
+        raise
     except Exception as e:
-        logger.warning("Failed to update user %s: %s", user_id, e)
+        logger.warning("Failed to update user %s: %s", user_id, type(e).__name__)
         raise HTTPException(status_code=500, detail="Failed to update user")
     if result.data:
         return {"message": "user updated", "user": _public_user(result.data[0])}
     try:
-        recheck = db.table("users").select(USER_COLUMNS).eq("id", user_id).execute()
+        recheck = db_ops.read(
+            "re-read user after update",
+            lambda: db.table("users").select(USER_COLUMNS).eq("id", user_id).execute(),
+        )
+    except DependencyError:
+        raise
     except Exception as e:
-        logger.warning("Failed to re-read user %s after update: %s", user_id, e)
+        logger.warning("Failed to re-read user %s after update: %s", user_id, type(e).__name__)
         raise HTTPException(status_code=500, detail="Failed to fetch user")
     row = recheck.data[0] if recheck.data else None
     if row is None or not all(row.get(k) == v for k, v in updates.items()):

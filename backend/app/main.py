@@ -1,13 +1,15 @@
 import logging
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
+from fastapi.responses import JSONResponse
 from app.build_info import APP_VERSION, BUILD_SHA
 from app.core.auth import get_current_user_id
 from app.core.config import get_settings
 from app.core.error_handling import UnhandledExceptionMiddleware
+from app.core.errors import DependencyError
 from app.core.http_security import SecurityHeadersApp, ServerTimingMiddleware
 from app.core.ratelimit import RateLimitMiddleware
 
@@ -102,6 +104,25 @@ def create_app() -> FastAPI:
     app.include_router(holidays.router)
     app.include_router(onboarding.router)
     app.include_router(upcoming.router)
+
+    @app.exception_handler(DependencyError)
+    async def dependency_error_handler(request: Request, exc: DependencyError):
+        # The cause is logged with its type only; the response carries a
+        # fixed public message. 503 responses advertise a retry delay.
+        logger.warning(
+            "dependency failure method=%s path=%s operation=%s kind=%s cause=%s",
+            request.method,
+            request.url.path,
+            exc.operation,
+            type(exc).__name__,
+            type(exc.cause).__name__ if exc.cause else "unknown",
+        )
+        headers = {"Retry-After": "2"} if exc.status_code == 503 else None
+        return JSONResponse(
+            {"detail": exc.public_detail},
+            status_code=exc.status_code,
+            headers=headers,
+        )
 
     @app.get("/api/health")
     def health():

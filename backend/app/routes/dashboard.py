@@ -9,9 +9,9 @@ from app.services.attendance import (
     is_below_target,
 )
 from app.services.semester import (
+    _fetch_attendance_inputs,
     baseline_cutoffs,
     count_records_after_cutoffs,
-    get_executor,
     load_semester_context,
 )
 from app.services.target import resolve_targets
@@ -49,28 +49,6 @@ def get_dashboard(
     # Reuse the semester context cache for subjects (shared, immutable).
     # resolve_targets() already returns the active phase row, so no second
     # phases query is needed.
-    def _fetch_baselines():
-        try:
-            return (
-                db.table("attendance_baselines")
-                .select("subject_id, conducted, present, as_of_date")
-                .eq("user_id", user_id)
-                .execute()
-            ).data
-        except Exception:
-            return []
-
-    def _fetch_records():
-        try:
-            return (
-                db.table("attendance_records")
-                .select("subject_id, status, date, session_count")
-                .eq("user_id", user_id)
-                .execute()
-            ).data
-        except Exception:
-            return []
-
     # Semester context provides subjects (cached, shared across requests).
     try:
         ctx = load_semester_context(db, semester_id)
@@ -93,17 +71,14 @@ def get_dashboard(
             "subjects": [],
         }
 
-    # Baselines + records in parallel (2 independent queries),
-    # using the process-wide shared pool — never shut down per request.
+    # Baselines + records in parallel (2 independent queries), using the
+    # process-wide shared pool. Any read failure raises a typed dependency
+    # error — never an empty array that would look like "no attendance".
     # resolve_targets() runs its single phases query on the calling thread
     # while those two run in the pool.
-    pool = get_executor()
-    baselines_future = pool.submit(_fetch_baselines)
-    records_future = pool.submit(_fetch_records)
     today = today_local()
     floor, goal, phase = resolve_targets(db, user_target, semester_id, today)
-    baselines_result = baselines_future.result()
-    records_result = records_future.result()
+    baselines_result, records_result = _fetch_attendance_inputs(db, user_id)
 
     # Two targets, two roles:
     #   status_target   = floor (phase target) → eligibility (status/danger)

@@ -55,13 +55,27 @@ class _Table:
         self._filters[key] = value
         return self
 
+    def lte(self, key, value):
+        self._filters.setdefault("__lte__", {})[key] = value
+        return self
+
+    def gte(self, key, value):
+        self._filters.setdefault("__gte__", {})[key] = value
+        return self
+
     def limit(self, *a, **kw):
         return self
 
     def _matches(self, row):
         if self._name == "users" and self._db.hide_on_select:
             return False
-        return all(row.get(k) == v for k, v in self._filters.items())
+        lte = self._filters.get("__lte__", {})
+        gte = self._filters.get("__gte__", {})
+        plain = {k: v for k, v in self._filters.items()
+                 if k not in ("__lte__", "__gte__")}
+        return (all(row.get(k) == v for k, v in plain.items())
+                and all(str(row.get(k)) <= str(v) for k, v in lte.items())
+                and all(str(row.get(k)) >= str(v) for k, v in gte.items()))
 
     def execute(self):
         rows = self._db.store.setdefault(self._name, [])
@@ -194,7 +208,10 @@ def test_users_errors_are_generic(caplog):
         assert resp.status_code == 500, resp.text
         assert resp.json()["detail"] == "Failed to update user"
         assert secret not in resp.text
-        assert any(secret in r.getMessage() for r in caplog.records)
+        # The raw DB message is never logged (it can contain connection
+        # strings or row data); the exception type is enough to investigate.
+        assert any("RuntimeError" in r.getMessage() for r in caplog.records)
+        assert all(secret not in r.getMessage() for r in caplog.records)
     finally:
         app.dependency_overrides.clear()
 
@@ -215,7 +232,8 @@ def test_onboarding_cohort_error_is_generic(caplog):
         assert resp.status_code == 500, resp.text
         assert resp.json()["detail"] == "Failed to save cohort"
         assert secret not in resp.text
-        assert any(secret in r.getMessage() for r in caplog.records)
+        assert any("RuntimeError" in r.getMessage() for r in caplog.records)
+        assert all(secret not in r.getMessage() for r in caplog.records)
     finally:
         app.dependency_overrides.clear()
 

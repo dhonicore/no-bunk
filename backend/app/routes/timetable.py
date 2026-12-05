@@ -2,6 +2,7 @@ from datetime import date as _date
 from datetime import timedelta as _timedelta
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
+from app.core import db_ops
 from app.core.database import get_db, get_user_db
 from app.core.auth import get_current_user_id, get_auth_claims
 from app.routes.users import ensure_user_exists
@@ -23,36 +24,36 @@ def get_timetable(semester_id: str, section: str | None = None, batch: str | Non
     # not use it). Two plain reads + a Python-side join avoids the FK /
     # schema-cache dependency entirely; subjects is already publicly readable.
     db = get_db()
-    try:
-        query = (
-            db.table("timetable_entries")
-            .select("id, semester_id, section, batch, day_of_week, subject_id, "
-                    "start_time, end_time, room, is_lab")
-            .eq("semester_id", semester_id)
-        )
-        if section:
-            query = query.eq("section", section)
-        if batch:
-            query = query.eq("batch", batch)
-        result = query.order("day_of_week").order("start_time").limit(2000).execute()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail="Failed to fetch timetable")
+    query = (
+        db.table("timetable_entries")
+        .select("id, semester_id, section, batch, day_of_week, subject_id, "
+                "start_time, end_time, room, is_lab")
+        .eq("semester_id", semester_id)
+    )
+    if section:
+        query = query.eq("section", section)
+    if batch:
+        query = query.eq("batch", batch)
+    result = db_ops.read(
+        "load timetable entries",
+        lambda: query.order("day_of_week").order("start_time").limit(2000).execute(),
+    )
     entries = result.data or []
-    try:
-        subjects_result = (
+    subjects_result = db_ops.read(
+        "load timetable subjects",
+        lambda: (
             db.table("subjects")
             .select("id, name")
             .eq("semester_id", semester_id)
             .limit(1000)
             .execute()
-        )
-        name_map = {
-            s.get("id"): s.get("name")
-            for s in (subjects_result.data or [])
-            if s.get("id")
-        }
-    except Exception:
-        name_map = {}
+        ),
+    )
+    name_map = {
+        s.get("id"): s.get("name")
+        for s in (subjects_result.data or [])
+        if s.get("id")
+    }
     merged = []
     for entry in entries:
         entry = dict(entry)

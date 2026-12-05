@@ -105,6 +105,7 @@ function HistoryRow({
   covered,
   blocked,
   baselineUnknown,
+  stale,
   onSave,
 }: {
   group: SessionGroup;
@@ -117,6 +118,8 @@ function HistoryRow({
   blocked: boolean;
   /** True while the baseline cutoff query is loading or failed. */
   baselineUnknown: boolean;
+  /** True when the last refresh failed and the shown day may be outdated. */
+  stale: boolean;
   onSave: (subjectId: string, status: "present" | "absent") => void;
 }) {
   const sid = group.subject_id;
@@ -153,6 +156,8 @@ function HistoryRow({
         >
           {baselineUnknown ? (
             <span className="text-ink-faint">Checking baseline…</span>
+          ) : stale ? (
+            <span className="text-warn">Reconnecting…</span>
           ) : blocked ? (
             <span className="text-ink-faint">Baseline incomplete</span>
           ) : covered ? (
@@ -188,7 +193,7 @@ function HistoryRow({
               key={s}
               type="button"
               onClick={() => onSave(sid, s)}
-              disabled={saving || covered || blocked || baselineUnknown}
+              disabled={saving || covered || blocked || baselineUnknown || stale}
               aria-pressed={active}
               aria-label={`${label} ${group.subject_name}`}
               className={cn(
@@ -197,7 +202,7 @@ function HistoryRow({
                 active && s === "absent" && "border-danger/30 bg-danger-dim text-danger",
                 !active && "border-border bg-transparent text-ink-muted hover:border-ink-faint hover:text-ink",
                 saving && !active && "opacity-50 pointer-events-none",
-                (covered || blocked || baselineUnknown) && "opacity-40 pointer-events-none",
+                (covered || blocked || baselineUnknown || stale) && "opacity-40 pointer-events-none",
               )}
             >
               {busy ? "…" : label}
@@ -209,6 +214,10 @@ function HistoryRow({
       {baselineUnknown ? (
         <p className="mt-2 text-[11px] text-ink-faint">
           Checking your onboarding baseline before enabling edits.
+        </p>
+      ) : stale ? (
+        <p className="mt-2 text-[11px] text-warn">
+          This day couldn&apos;t be refreshed. Editing is paused until the latest state loads.
         </p>
       ) : blocked ? (
         <p className="mt-2 text-[11px] text-ink-faint">
@@ -234,6 +243,7 @@ function HistoryGroups({
   selected,
   editWindows,
   baselineReady,
+  stale,
   onSave,
 }: {
   groups: SessionGroup[];
@@ -242,6 +252,7 @@ function HistoryGroups({
   selected: string;
   editWindows: Record<string, EditWindow>;
   baselineReady: boolean;
+  stale: boolean;
   onSave: (subjectId: string, status: "present" | "absent") => void;
 }) {
   return (
@@ -269,6 +280,7 @@ function HistoryGroups({
             covered={covered}
             blocked={blocked}
             baselineUnknown={!baselineReady}
+            stale={stale}
             onSave={onSave}
           />
         );
@@ -425,6 +437,7 @@ export function History() {
       // Defense in depth: the row disables this action, but a stale render
       // must never send a write the backend will reject as baseline-covered.
       if (!baselineReady) return;
+      if (dayQuery.stale) return;
       if (isCovered(editWindows[subjectId], selected)) return;
       // Synchronous gate: duplicate taps and stale-date responses are
       // rejected before React has re-rendered the disabled state.
@@ -474,8 +487,7 @@ export function History() {
         endAction(token);
       }
     },
-    [selected, acknowledge, beginAction, isActionCurrent, endAction, dayQuery, effectiveStatus, baselineReady, editWindows],
-  );
+    [selected, acknowledge, beginAction, isActionCurrent, endAction, dayQuery, effectiveStatus, baselineReady, editWindows],  );
 
   const selectedRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -550,6 +562,19 @@ export function History() {
             </p>
           </div>
         </div>
+
+        {dayQuery.stale && (
+          <p role="status" className="nb-fade text-[12px] font-medium text-warn mb-2 px-0.5">
+            Showing last known data.{" "}
+            <button
+              type="button"
+              onClick={() => dayQuery.refetch()}
+              className="nb-focusable underline underline-offset-2"
+            >
+              Retry
+            </button>
+          </p>
+        )}
 
         {saveError && (
           <p role="alert" className="nb-fade text-[12px] font-medium text-danger mb-2 px-0.5">
@@ -630,6 +655,7 @@ export function History() {
                 selected={selected}
                 editWindows={editWindows}
                 baselineReady={baselineReady}
+                stale={dayQuery.stale}
                 onSave={handleSave}
               />
             </div>

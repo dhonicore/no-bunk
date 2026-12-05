@@ -34,8 +34,7 @@ from datetime import datetime as _datetime
 from datetime import timezone as _timezone
 from datetime import timedelta as _timedelta
 
-import httpx
-
+from app.core import db_ops
 from app.core.time import LOCAL_TZ as _LOCAL_TZ
 from app.services import attendance as engine
 
@@ -454,11 +453,14 @@ def _load_semester_context_from_db(db, semester_id: str) -> SemesterContext:
     The first query (semester_config) validates the semester exists.
     The remaining 5 queries are fully independent and run concurrently.
     """
-    sem_result = (
-        db.table("semester_config")
-        .select("start_date, end_date")
-        .eq("id", semester_id)
-        .execute()
+    sem_result = db_ops.read(
+        "load semester config",
+        lambda: (
+            db.table("semester_config")
+            .select("start_date, end_date")
+            .eq("id", semester_id)
+            .execute()
+        ),
     )
     if not sem_result.data:
         raise ValueError("Semester not found")
@@ -470,20 +472,16 @@ def _load_semester_context_from_db(db, semester_id: str) -> SemesterContext:
     # empty events list would turn IAT/exam blackouts into ordinary class
     # days and hand students phantom bunk budgets.
     def _read(table: str, columns: str) -> list:
-        for attempt in (1, 2):
-            try:
-                return (
-                    db.table(table)
-                    .select(columns)
-                    .eq("semester_id", semester_id)
-                    .execute()
-                    .data
-                    or []
-                )
-            except httpx.RequestError:
-                if attempt == 2:
-                    raise
-        return []  # unreachable, keeps the type checker happy
+        result = db_ops.read(
+            f"load {table}",
+            lambda: (
+                db.table(table)
+                .select(columns)
+                .eq("semester_id", semester_id)
+                .execute()
+            ),
+        )
+        return result.data or []
 
     def _fetch_entries():
         return _read("timetable_entries", "*")
@@ -552,6 +550,58 @@ def _load_semester_context_from_db(db, semester_id: str) -> SemesterContext:
     return ctx
 
 
+def _fetch_attendance_inputs(db, user_id: str) -> tuple[list, list]:
+    """Read baselines + records in parallel; raise on any failure.
+
+    A failed read must never look like "no baselines / no records": that
+    would silently inflate attendance (missing absences) or drop baseline
+    coverage, and the engine would then emit unsafe bunk advice.
+    """
+    def _fetch_baselines():
+        result = db_ops.read(
+            "load attendance baselines",
+            lambda: (
+                db.table("attendance_baselines")
+                .select("subject_id, conducted, present, as_of_date")
+                .eq("user_id", user_id)
+                .execute()
+            ),
+        )
+        return result.data or []
+
+    def _fetch_records():
+        result = db_ops.read(
+            "load attendance records",
+            lambda: (
+                db.table("attendance_records")
+                .select("subject_id, status, date, session_count")
+                .eq("user_id", user_id)
+                .execute()
+            ),
+        )
+        return result.data or []
+
+    pool = get_executor()
+    baselines_future = pool.submit(_fetch_baselines)
+    records_future = pool.submit(_fetch_records)
+    # Resolve both futures even if the first raises, so a failed read cannot
+    # leave an unobserved exception in the shared pool.
+    baselines_error = records_error = None
+    try:
+        baselines = baselines_future.result()
+    except Exception as exc:  # noqa: BLE001 - re-raised after joining
+        baselines, baselines_error = [], exc
+    try:
+        records = records_future.result()
+    except Exception as exc:  # noqa: BLE001 - re-raised after joining
+        records, records_error = [], exc
+    if baselines_error is not None:
+        raise baselines_error
+    if records_error is not None:
+        raise records_error
+    return baselines, records
+
+
 def load_attendance_totals(db, user_id: str, subject_ids: list) -> dict:
     """
     Per-subject (present, conducted) totals = baselines + records.
@@ -560,42 +610,10 @@ def load_attendance_totals(db, user_id: str, subject_ids: list) -> dict:
     "conducted": int}}. Same composition rule as the dashboard: records only
     count after their subject's baseline cutoff (record.date > as_of_date).
 
-    The two DB reads (baselines + records) run in parallel.
+    The two DB reads (baselines + records) run in parallel. Any read failure
+    raises a typed dependency error; it is never converted to empty data.
     """
-    totals = {sid: {"present": 0, "conducted": 0} for sid in subject_ids}
-
-    def _fetch_baselines():
-        try:
-            return (
-                db.table("attendance_baselines")
-                .select("subject_id, conducted, present, as_of_date")
-                .eq("user_id", user_id)
-                .execute()
-                .data
-                or []
-            )
-        except Exception:
-            return []
-
-    def _fetch_records():
-        try:
-            return (
-                db.table("attendance_records")
-                .select("subject_id, status, date, session_count")
-                .eq("user_id", user_id)
-                .execute()
-                .data
-                or []
-            )
-        except Exception:
-            return []
-
-    pool = get_executor()
-    baselines_future = pool.submit(_fetch_baselines)
-    records_future = pool.submit(_fetch_records)
-    baselines = baselines_future.result()
-    records = records_future.result()
-
+    baselines, records = _fetch_attendance_inputs(db, user_id)
     return compose_totals(subject_ids, baselines, records)
 
 
@@ -640,39 +658,11 @@ def load_attendance_totals_and_today_status(
     Returns (totals, recorded) where:
       - totals: {subject_id: {"present": int, "conducted": int}}
       - recorded: {subject_id: status_string} for records on `today`
+
+    Any read failure raises a typed dependency error; it is never converted
+    to empty data.
     """
-    def _fetch_baselines():
-        try:
-            return (
-                db.table("attendance_baselines")
-                .select("subject_id, conducted, present, as_of_date")
-                .eq("user_id", user_id)
-                .execute()
-                .data
-                or []
-            )
-        except Exception:
-            return []
-
-    def _fetch_records():
-        try:
-            return (
-                db.table("attendance_records")
-                .select("subject_id, status, date, session_count")
-                .eq("user_id", user_id)
-                .execute()
-                .data
-                or []
-            )
-        except Exception:
-            return []
-
-    pool = get_executor()
-    baselines_future = pool.submit(_fetch_baselines)
-    records_future = pool.submit(_fetch_records)
-    baselines = baselines_future.result()
-    records = records_future.result()
-
+    baselines, records = _fetch_attendance_inputs(db, user_id)
     totals = compose_totals(subject_ids, baselines, records)
 
     recorded: dict[str, str] = {}

@@ -149,6 +149,8 @@ export interface CachedQueryResult<T> {
   data: T | null;
   loading: boolean;
   error: string | null;
+  /** True when the last refresh failed but previously loaded data is shown. */
+  stale: boolean;
   /** Resolves when this refetch's request settles. */
   refetch: () => Promise<void>;
 }
@@ -163,6 +165,7 @@ export function useCachedQuery<T>(
   const [data, setData] = useState<T | null>(cached?.data ?? null);
   const [loading, setLoading] = useState(!cached);
   const [error, setError] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
   const mountedRef = useRef(true);
   const keyRef = useRef(cacheKey);
   const prevKeyRef = useRef(cacheKey);
@@ -212,6 +215,7 @@ export function useCachedQuery<T>(
           if (!isCurrent()) return;
           setData(result.data);
           setError(null);
+          setStale(false);
           retryCountRef.current = 0;
         })
         .catch((err) => {
@@ -228,6 +232,9 @@ export function useCachedQuery<T>(
             return;
           }
           setError(err instanceof Error ? err.message : "Request failed");
+          // Keep the last known payload visible, but mark it stale so the UI
+          // can suppress time-sensitive advice and offer an explicit retry.
+          setStale(hasDataRef.current);
           retryCountRef.current = 0;
         })
         .finally(() => {
@@ -255,6 +262,7 @@ export function useCachedQuery<T>(
       setData(entry?.data ?? null);
       setLoading(!entry);
       setError(null);
+      setStale(false);
       hasDataRef.current = !!entry;
       retryCountRef.current = 0;
       prevKeyRef.current = cacheKey;
@@ -280,5 +288,5 @@ export function useCachedQuery<T>(
     return runFetch(true);
   }, [runFetch]);
 
-  return { data, loading, error, refetch };
+  return { data, loading, error, stale, refetch };
 }

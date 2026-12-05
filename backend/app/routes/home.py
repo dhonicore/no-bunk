@@ -23,12 +23,12 @@ from app.core.database import get_user_db
 from app.routes.users import ensure_user_exists
 from app.services import attendance as engine
 from app.services.semester import (
+    _fetch_attendance_inputs,
     baseline_covers_date,
     baseline_cutoffs,
     blackout_title_for,
     compose_totals,
     count_records_after_cutoffs,
-    get_executor,
     load_semester_context,
 )
 from app.services.target import resolve_targets
@@ -78,34 +78,8 @@ def get_home(
     today = today_local()
     yesterday = today - _timedelta(days=1)
 
-    def _fetch_baselines():
-        try:
-            return (
-                db.table("attendance_baselines")
-                .select("subject_id, conducted, present, as_of_date")
-                .eq("user_id", user_id)
-                .execute()
-            ).data or []
-        except Exception:
-            return []
-
-    def _fetch_records():
-        try:
-            return (
-                db.table("attendance_records")
-                .select("subject_id, status, date, session_count")
-                .eq("user_id", user_id)
-                .execute()
-            ).data or []
-        except Exception:
-            return []
-
-    pool = get_executor()
-    baselines_future = pool.submit(_fetch_baselines)
-    records_future = pool.submit(_fetch_records)
     floor, _goal, phase = resolve_targets(db, user_target, semester_id, today)
-    baselines_result = baselines_future.result()
-    records_result = records_future.result()
+    baselines_result, records_result = _fetch_attendance_inputs(db, user_id)
     y_baselines = {
         b["subject_id"]: b for b in baselines_result if b.get("subject_id")
     }
