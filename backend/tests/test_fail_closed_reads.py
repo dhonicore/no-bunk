@@ -219,7 +219,8 @@ def test_legitimate_empty_attendance_is_200():
     assert body["dashboard"]["subjects"][0]["total_conducted"] == 0
 
 
-def test_semesters_endpoint_fails_closed():
+def test_semesters_endpoint_fails_closed(monkeypatch):
     db = _DB(_store(), fail_tables={"semester_config"})
+    monkeypatch.setattr("app.routes.semesters.get_db", lambda: db)
     resp = _client(db).get("/api/semesters")
     assert resp.status_code == 503, resp.text
