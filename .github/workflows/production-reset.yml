@@ -1,0 +1,243 @@
+name: production-reset
+
+# Dedicated clean-reset preparation for NoBunk production user data.
+# Rehearsal is read-only against production + fully isolated restore.
+# Apply mode is destructive and requires explicit confirmation + freeze.
+# This workflow NEVER runs the old 2026-12-05 boundary remediation:
+# after a user reset its 21/4 preconditions no longer hold by design.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "rehearse (safe) or apply (destructive)"
+        required: true
+        default: rehearse
+        type: choice
+        options:
+          - rehearse
+          - apply
+      confirm:
+        description: "Type RESET_PRODUCTION_USER_DATA to authorize apply mode"
+        required: false
+        default: ""
+      writes_frozen:
+        description: "Confirm the API is in maintenance/scale-to-zero (no writes)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-reset
+  cancel-in-progress: false
+
+jobs:
+  reset:
+    if: github.ref == 'refs/heads/main'
+    environment: production-database
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      restore:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: restore
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d restore"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      RESTORE_DSN: postgresql://postgres:postgres@127.0.0.1:5433/restore
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install PostgreSQL client and backend dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          pip install -r backend/requirements.txt "psycopg[binary]==3.2.10"
+
+      - name: Refuse apply without explicit confirmation
+        if: inputs.mode == 'apply' && (inputs.confirm != 'RESET_PRODUCTION_USER_DATA' || !inputs.writes_frozen)
+        run: |
+          echo "REFUSED: apply mode requires confirm=RESET_PRODUCTION_USER_DATA and writes_frozen=true"
+          exit 1
+
+      - name: Fresh user + shared counts (read-only, no PII)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          python backend/scripts/production_reset_counts.py --json | tee /tmp/reset-counts.json
+
+      - name: Read-only backup/PITR capability check
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          python backend/scripts/production_backup_check.py
+
+      - name: Create and verify encrypted recoverable backup
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BACKUP_PASSPHRASE:-}" ]; then
+            echo "REFUSED: BACKUP_PASSPHRASE is not configured; no durable encrypted backup possible."
+            exit 1
+          fi
+          # Public schema (user data + shared academic data + RLS/schema).
+          pg_dump "$SUPABASE_DB_URL" \
+            --schema=public --format=custom --no-owner --no-acl \
+            --file /tmp/production-public.dump
+          sha256sum /tmp/production-public.dump | tee /tmp/production-public.dump.sha256
+          # Auth identities (recovery coverage for auth.users deletes).
+          pg_dump "$SUPABASE_DB_URL" \
+            --table=auth.users --table=auth.identities --format=custom --no-owner --no-acl \
+            --file /tmp/production-auth.dump
+          sha256sum /tmp/production-auth.dump | tee /tmp/production-auth.dump.sha256
+          pg_restore --list /tmp/production-auth.dump | head -n 20
+          openssl enc -aes-256-cbc -pbkdf2 -pass env:BACKUP_PASSPHRASE \
+            -in /tmp/production-public.dump -out /tmp/production-public.dump.enc
+          openssl enc -aes-256-cbc -pbkdf2 -pass env:BACKUP_PASSPHRASE \
+            -in /tmp/production-auth.dump -out /tmp/production-auth.dump.enc
+          sha256sum /tmp/production-public.dump.enc /tmp/production-auth.dump.enc | tee /tmp/production-backup.enc.sha256
+
+          # Isolated restore target for the public schema.
+          psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
+            -c "DROP SCHEMA IF EXISTS public CASCADE;"
+          psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
+            -f backend/scripts/test_db_bootstrap.sql
+          pg_restore --no-owner --dbname "$RESTORE_DSN" /tmp/production-public.dump
+          psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
+            -c "GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;"
+          psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
+            -f backend/scripts/test_db_grants.sql
+
+          python backend/scripts/compare_database_snapshots.py \
+            --source-db-url "$SUPABASE_DB_URL" \
+            --target-db-url "$RESTORE_DSN"
+
+      - name: Upload encrypted backup artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-reset-backup-encrypted
+          path: |
+            /tmp/production-public.dump.enc
+            /tmp/production-auth.dump.enc
+            /tmp/production-backup.enc.sha256
+            /tmp/production-public.dump.sha256
+            /tmp/production-auth.dump.sha256
+            /tmp/reset-counts.json
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Rehearse user reset + 013/014 on restored copy
+        run: |
+          set -euo pipefail
+          SUPABASE_DB_URL="$RESTORE_DSN" \
+            python backend/scripts/production_reset_counts.py --json | tee /tmp/restore-before.json
+          PGOPTIONS="-c nobunk.allow_user_reset=I_DESTROY_USER_DATA" \
+            psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
+            -f backend/migrations/remediation/2026-12-05_production_user_reset_DRAFT.sql
+          SUPABASE_DB_URL="$RESTORE_DSN" \
+            python backend/scripts/production_reset_counts.py --json | tee /tmp/restore-after.json
+          python - <<'PY'
+          import json
+          before = json.load(open('/tmp/restore-before.json'))
+          after = json.load(open('/tmp/restore-after.json'))
+          assert after['public_users'] == 0, after
+          assert after['attendance_baselines'] == 0, after
+          assert after['attendance_records'] == 0, after
+          assert before['shared'] == after['shared'], (before['shared'], after['shared'])
+          print('RESET REHEARSAL PASSED: user tables empty, shared tables unchanged')
+          print(json.dumps({'shared': after['shared']}, indent=2))
+          PY
+          for f in 013_record_session_index.sql 014_database_boundary_rules.sql; do
+            echo "Rehearsing $f on cleaned copy"
+            psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
+              -c "SET lock_timeout='10s'; SET statement_timeout='60s';" \
+              -f "backend/migrations/$f"
+          done
+          SUPABASE_DB_URL="$RESTORE_DSN" \
+            python backend/scripts/check_schema_readiness.py --require-013 --require-014
+          SUPABASE_DB_URL="$RESTORE_DSN" \
+            python backend/scripts/verify_rls_policies.py --require-014
+          SUPABASE_DB_URL="$RESTORE_DSN" \
+            python backend/scripts/production_boundary_audit.py
+
+      - name: DB-level write freeze (apply only)
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_write_freeze.py --freeze
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_write_quiescence.py \
+            --output /tmp/quiescence-before.json
+
+      - name: Fresh preflight + quiescence before apply
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_reset_counts.py --json | tee /tmp/reset-counts-apply.json
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_write_quiescence.py \
+            --compare /tmp/quiescence-before.json
+
+      - name: Apply user reset + 013/014 to production (apply only)
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          PGOPTIONS="-c nobunk.allow_user_reset=I_DESTROY_USER_DATA" \
+            psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 \
+            -f backend/migrations/remediation/2026-12-05_production_user_reset_DRAFT.sql
+          for f in 013_record_session_index.sql 014_database_boundary_rules.sql; do
+            psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 \
+              -c "SET lock_timeout='10s'; SET statement_timeout='60s';" \
+              -f "backend/migrations/$f"
+          done
+          echo "Auth identities must be deleted via Auth Admin API (service-role), then verified:"
+          echo "  SUPABASE_DB_URL=... python backend/scripts/production_reset_counts.py --json"
+
+      - name: Verify production after apply
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_reset_counts.py --json
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/check_schema_readiness.py --require-013 --require-014
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/verify_rls_policies.py --require-014
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_boundary_audit.py
+
+      - name: Release DB-level write freeze (always, apply only)
+        if: always() && inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_write_freeze.py --unfreeze || \
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_write_freeze.py --status
+
+      - name: Remove temporary plaintext dumps (always)
+        if: always()
+        run: rm -f /tmp/production-public.dump /tmp/production-auth.dump /tmp/production-public.dump.sha256 /tmp/production-auth.dump.sha256 /tmp/production-public.dump.enc /tmp/production-auth.dump.enc /tmp/production-backup.enc.sha256 /tmp/reset-counts.json /tmp/restore-before.json /tmp/restore-after.json /tmp/reset-counts-apply.json /tmp/quiescence-before.json
