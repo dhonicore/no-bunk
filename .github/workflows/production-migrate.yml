@@ -22,7 +22,7 @@ on:
           - rehearse-remediation
           - apply
       confirm:
-        description: "Type APPLY_013_014 to authorize apply mode"
+        description: "Type APPLY_013_014_AND_REMEDIATION to authorize apply mode"
         required: false
         default: ""
 
@@ -73,9 +73,9 @@ jobs:
             --json | tee /tmp/preflight.json
 
       - name: Refuse apply without explicit confirmation
-        if: inputs.mode == 'apply' && inputs.confirm != 'APPLY_013_014'
+        if: inputs.mode == 'apply' && inputs.confirm != 'APPLY_013_014_AND_REMEDIATION'
         run: |
-          echo "REFUSED: apply mode requires confirm=APPLY_013_014"
+          echo "REFUSED: apply mode requires confirm=APPLY_013_014_AND_REMEDIATION"
           exit 1
 
       - name: Create and verify a recoverable logical backup
@@ -125,13 +125,13 @@ jobs:
             python backend/scripts/production_migration_preflight.py --fail-on-blockers
 
       - name: Exact 014 boundary audit (pre-remediation)
-        if: inputs.mode == 'rehearse' || inputs.mode == 'apply'
+        if: inputs.mode == 'rehearse'
         run: |
           SUPABASE_DB_URL="$RESTORE_DSN" \
             python backend/scripts/production_boundary_audit.py
 
       - name: Rehearse boundary cleanup (restored copy only)
-        if: inputs.mode == 'rehearse-remediation'
+        if: inputs.mode == 'rehearse-remediation' || inputs.mode == 'apply'
         run: |
           SUPABASE_DB_URL="$RESTORE_DSN" \
             python backend/scripts/rehearse_boundary_cleanup.py
@@ -154,6 +154,9 @@ jobs:
             psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 \
               -f "backend/migrations/$f"
           done
+          echo "Applying boundary cleanup to production"
+          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 \
+            -f backend/migrations/remediation/2026-12-05_boundary_cleanup.sql
 
       - name: Verify production schema, RLS and readiness
         if: inputs.mode == 'apply'
