@@ -82,6 +82,32 @@ No Prometheus/Redis/Kubernetes stack is required at this scale.
    Vercel is serving a stale deploy; use `/api/version` (authenticated) and
    `window.__NOBUNK_SHA__`.
 
+### Sentry activation (operator action; not active in this environment)
+
+No `SENTRY_DSN` / `VITE_SENTRY_DSN` is configured in the repository or the
+available GitHub environments, so Sentry is **installed but inert**. To
+activate it:
+
+1. Create two Sentry projects: `nobunk-backend` (Python/FastAPI) and
+   `nobunk-frontend` (React).
+2. Set `SENTRY_DSN` on the Render backend service.
+3. Set `VITE_SENTRY_DSN` on the Vercel frontend project.
+4. Redeploy both. The backend release is `BUILD_SHA`; the frontend release is
+   the Vite build SHA.
+5. Send a test event from each Sentry project (or trigger a controlled
+   staging error) and confirm it arrives with the expected release and
+   environment.
+6. Create these alert rules:
+   - new issue in `production`;
+   - error rate > 1% for 5 minutes;
+   - p95 transaction duration > 3 s for 10 minutes (if tracing is enabled);
+   - any event containing `DependencyUnavailable` / `AmbiguousWriteError`.
+7. Confirm the event payload has no `Authorization`, `apikey`, cookie or
+   request body. The `scrub_sentry_event` helper is covered by
+   `tests/test_observability.py`.
+
+Do not claim Sentry is active until a test event is visible in the project.
+
 ## 3. Alerting checklist (operator action)
 
 Configure these in the platform dashboards; none are active by default:
