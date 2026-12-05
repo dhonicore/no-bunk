@@ -12,13 +12,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "inspect (read-only), rehearse (backup+restore+audit only) or apply"
+        description: "inspect, rehearse, rehearse-remediation or apply"
         required: true
         default: inspect
         type: choice
         options:
           - inspect
           - rehearse
+          - rehearse-remediation
           - apply
       confirm:
         description: "Type APPLY_013_014 to authorize apply mode"
@@ -78,7 +79,7 @@ jobs:
           exit 1
 
       - name: Create and verify a recoverable logical backup
-        if: inputs.mode == 'rehearse' || inputs.mode == 'apply'
+        if: inputs.mode == 'rehearse' || inputs.mode == 'rehearse-remediation' || inputs.mode == 'apply'
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: |
@@ -106,7 +107,7 @@ jobs:
             --target-db-url "$RESTORE_DSN"
 
       - name: Rehearse migrations 013 and 014 on the restored copy
-        if: inputs.mode == 'rehearse' || inputs.mode == 'apply'
+        if: inputs.mode == 'rehearse' || inputs.mode == 'rehearse-remediation' || inputs.mode == 'apply'
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: |
@@ -122,11 +123,21 @@ jobs:
             python backend/scripts/verify_rls_policies.py --require-014
           SUPABASE_DB_URL="$RESTORE_DSN" \
             python backend/scripts/production_migration_preflight.py --fail-on-blockers
+
+      - name: Exact 014 boundary audit (pre-remediation)
+        if: inputs.mode == 'rehearse' || inputs.mode == 'apply'
+        run: |
           SUPABASE_DB_URL="$RESTORE_DSN" \
             python backend/scripts/production_boundary_audit.py
 
+      - name: Rehearse boundary cleanup (restored copy only)
+        if: inputs.mode == 'rehearse-remediation'
+        run: |
+          SUPABASE_DB_URL="$RESTORE_DSN" \
+            python backend/scripts/rehearse_boundary_cleanup.py
+
       - name: Diagnose existing boundary violations (aggregated, no PII)
-        if: always() && (inputs.mode == 'rehearse' || inputs.mode == 'apply')
+        if: always() && (inputs.mode == 'rehearse' || inputs.mode == 'rehearse-remediation' || inputs.mode == 'apply')
         continue-on-error: true
         run: |
           SUPABASE_DB_URL="$RESTORE_DSN" \
