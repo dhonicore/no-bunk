@@ -8,7 +8,7 @@ transaction/block counters. Stops early when the error rate or p95 crosses a
 safe threshold.
 
 Example:
-    python backend/scripts/load_test.py \
+    python backend/scripts/load_harness.py \
         --api-url http://127.0.0.1:8001 \
         --db-url postgresql://postgres:test@127.0.0.1:55432/nobunk \
         --private-key /tmp/.../private.pem \

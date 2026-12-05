@@ -173,7 +173,7 @@ RTO. Do not restore over production to "test" the procedure.
 5. Point a staging API at the restored database and run the read-only smoke
    test:
    ```bash
-   NOBUNK_SMOKE_API_URL=... NOBUNK_SMOKE_TOKEN=... python backend/scripts/smoke_test.py
+   NOBUNK_SMOKE_API_URL=... NOBUNK_SMOKE_TOKEN=... python backend/scripts/smoke_check.py
    ```
 6. Only after verification should production traffic be moved.
 

@@ -45,17 +45,17 @@ CI runs this suite in the `integration-postgres` job.
 
 ## Post-deployment smoke test
 
-`scripts/smoke_test.py` is read-only by default. With `--allow-write` it
+`scripts/smoke_check.py` is read-only by default. With `--allow-write` it
 performs one Present → verify → Undo cycle on a **disposable** account and
 requires `NOBUNK_SMOKE_DISPOSABLE=1`.
 
 ```bash
 NOBUNK_SMOKE_API_URL=https://nobunk-v2.onrender.com \
 NOBUNK_SMOKE_TOKEN='<disposable access token>' \
-python backend/scripts/smoke_test.py
+python backend/scripts/smoke_check.py
 
 NOBUNK_SMOKE_API_URL=... NOBUNK_SMOKE_TOKEN=... NOBUNK_SMOKE_DISPOSABLE=1 \
-python backend/scripts/smoke_test.py --allow-write
+python backend/scripts/smoke_check.py --allow-write
 ```
 
 The write path only chooses a class that is not already recorded and is after

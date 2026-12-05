@@ -118,7 +118,7 @@ cd frontend && npm run build
 The integration suite starts a disposable PostgreSQL/PostgREST environment
 and exercises authenticated flows, RLS and concurrency. See
 `backend/docs/TESTING.md`. The post-deployment smoke test is
-`backend/scripts/smoke_test.py` (read-only unless `--allow-write` on a
+`backend/scripts/smoke_check.py` (read-only unless `--allow-write` on a
 disposable account).
 
 ## Deployment

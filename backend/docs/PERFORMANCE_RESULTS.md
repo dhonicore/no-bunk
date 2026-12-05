@@ -13,7 +13,7 @@ different instance size.
 | Database | PostgreSQL 17 container |
 | PostgREST | 12.2.12 container |
 | Auth | Local ES256 JWKS proxy |
-| Load generator | `backend/scripts/load_test.py` (httpx async) |
+| Load generator | `backend/scripts/load_harness.py` (httpx async) |
 | Load data | 100 users, 3 baselines each, 3 records each |
 | EXPLAIN data | 100 users, 18,000 attendance records |
 
@@ -119,5 +119,5 @@ Real PostgreSQL/PostgREST integration tests (not mocks):
 - Single uvicorn worker; Render may run a different worker/replica count.
 - The load generator and API share the host CPU, so CPU percentages are
   indicative, not isolated.
-- Re-run `load_test.py` against a staging deployment before making capacity
+- Re-run `load_harness.py` against a staging deployment before making capacity
   claims about production.
