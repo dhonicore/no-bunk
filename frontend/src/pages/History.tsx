@@ -4,6 +4,7 @@ import { Check, X } from "lucide-react";
 import {
   fetchTodayForecast,
   fetchSemesterForecast,
+  fetchBaselines,
   recordAttendance,
   deleteAttendance,
 } from "../lib/api";
@@ -83,12 +84,18 @@ function HistoryRow({
   state,
   saving,
   undoing,
+  covered,
+  baselineUnknown,
   onSave,
 }: {
   group: SessionGroup;
   state: SessionState;
   saving: boolean;
   undoing: boolean;
+  /** True when this day is already represented by the onboarding baseline. */
+  covered: boolean;
+  /** True while the baseline cutoff query is loading or failed. */
+  baselineUnknown: boolean;
   onSave: (subjectId: string, status: "present" | "absent") => void;
 }) {
   const sid = group.subject_id;
@@ -123,7 +130,11 @@ function HistoryRow({
                 : "text-ink-faint",
           )}
         >
-          {saving ? (
+          {baselineUnknown ? (
+            <span className="text-ink-faint">Checking baseline…</span>
+          ) : covered ? (
+            <span className="text-ink-faint">In baseline</span>
+          ) : saving ? (
             <span role="status" className="flex items-center gap-1.5">
               <span className="h-1.5 w-1.5 rounded-full bg-ink-muted animate-pulse" />
               {undoing ? "Undoing…" : "Saving…"}
@@ -154,7 +165,7 @@ function HistoryRow({
               key={s}
               type="button"
               onClick={() => onSave(sid, s)}
-              disabled={saving}
+              disabled={saving || covered || baselineUnknown}
               aria-pressed={active}
               aria-label={`${label} ${group.subject_name}`}
               className={cn(
@@ -163,6 +174,7 @@ function HistoryRow({
                 active && s === "absent" && "border-danger/30 bg-danger-dim text-danger",
                 !active && "border-border bg-transparent text-ink-muted hover:border-ink-faint hover:text-ink",
                 saving && !active && "opacity-50 pointer-events-none",
+                (covered || baselineUnknown) && "opacity-40 pointer-events-none",
               )}
             >
               {busy ? "…" : label}
@@ -171,11 +183,19 @@ function HistoryRow({
         })}
       </div>
 
-      {state && !saving && (
+      {baselineUnknown ? (
+        <p className="mt-2 text-[11px] text-ink-faint">
+          Checking your onboarding baseline before enabling edits.
+        </p>
+      ) : covered ? (
+        <p className="mt-2 text-[11px] text-ink-faint">
+          Included in your onboarding baseline. Per-class edits start after it.
+        </p>
+      ) : state && !saving ? (
         <p className="mt-2 text-[11px] text-ink-faint">
           Marked {state}. Tap it again to undo.
         </p>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -183,12 +203,18 @@ function HistoryRow({
 function HistoryGroups({
   groups,
   local,
-  savingId,
+  savingIds,
+  selected,
+  cutoffs,
+  baselineReady,
   onSave,
 }: {
   groups: SessionGroup[];
   local: Record<string, "present" | "absent" | null>;
-  savingId: string | null;
+  savingIds: Record<string, true>;
+  selected: string;
+  cutoffs: Record<string, string | null>;
+  baselineReady: boolean;
   onSave: (subjectId: string, status: "present" | "absent") => void;
 }) {
   return (
@@ -199,10 +225,12 @@ function HistoryGroups({
         const state: SessionState = Object.hasOwn(local, g.subject_id)
           ? local[g.subject_id]
           : (g.recorded_status ?? null);
-        const saving = savingId === g.subject_id;
+        const saving = savingIds[g.subject_id] === true;
         // Undoing = saving with nothing selected: the previous confirmed
         // state is known (server still holds it), so name the action.
         const undoing = saving && state === null && g.recorded_status != null;
+        const cutoff = cutoffs[g.subject_id];
+        const covered = typeof cutoff === "string" && selected <= cutoff;
         return (
           <HistoryRow
             key={g.subject_id}
@@ -210,6 +238,8 @@ function HistoryGroups({
             state={state}
             saving={saving}
             undoing={undoing}
+            covered={covered}
+            baselineUnknown={!baselineReady}
             onSave={onSave}
           />
         );
@@ -230,6 +260,11 @@ export function History() {
   // offers dates the engine has no semester for. Shared cache key with
   // the dashboard, so this is usually already warm.
   const semQuery = useCachedQuery("semester-forecast", fetcherSemesterForecast);
+  // The aggregate onboarding baseline covers every class through its
+  // per-subject as_of_date. The write path rejects per-class edits inside
+  // that window, so History must know the cutoffs before enabling a button.
+  const baselineQuery = useCachedQuery("attendance-baseline", fetchBaselines);
+  const baselineReady = baselineQuery.data !== null && !baselineQuery.error;
   const semStart = semQuery.data?.semester?.start_date ?? null;
   const windowStart = addDaysISO(todayISO, -STRIP_DAYS);
   const rawMin = semStart && semStart > windowStart ? semStart : windowStart;
@@ -294,14 +329,25 @@ export function History() {
     [day],
   );
 
+  const cutoffs = useMemo(() => {
+    const map: Record<string, string | null> = {};
+    for (const b of baselineQuery.data?.baselines ?? []) {
+      if (b.subject_id) map[b.subject_id] = b.as_of_date;
+    }
+    return map;
+  }, [baselineQuery.data]);
+
   // null-valued keys are explicit undo markers (see hasOwn merge in
   // HistoryGroups): they mean "unmarked on purpose", not "unknown".
   const [local, setLocal] = useState<Record<string, "present" | "absent" | null>>({});
-  const [savingId, setSavingId] = useState<string | null>(null);
+  // Per-subject in-flight state, matching Home. A single savingId would
+  // lose the first row's indicator when two subjects are marked quickly.
+  const [savingIds, setSavingIds] = useState<Record<string, true>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     setLocal({});
+    setSavingIds({});
     setSaveError(null);
   }, [selected]);
 
@@ -328,11 +374,16 @@ export function History() {
       // One control per shared record, so a grouped multi-session row can
       // never delete one session's attendance but keep another's: there
       // is only ever a single record to remove.
-      if (savingId === subjectId) return;
+      if (savingIds[subjectId] === true) return;
+      // Defense in depth: the row disables this action, but a stale render
+      // must never send a write the backend will reject as baseline-covered.
+      if (!baselineReady) return;
+      const cutoff = cutoffs[subjectId];
+      if (typeof cutoff === "string" && selected <= cutoff) return;
       if (soundOn) primeAudio();
       const undoing = effectiveStatus(subjectId) === status;
       setLocal((prev) => ({ ...prev, [subjectId]: undoing ? null : status }));
-      setSavingId(subjectId);
+      setSavingIds((prev) => ({ ...prev, [subjectId]: true }));
       setSaveError(null);
       try {
         if (undoing) {
@@ -365,10 +416,14 @@ export function History() {
         );
         dayQuery.refetch();
       } finally {
-        setSavingId(null);
+        setSavingIds((prev) => {
+          const next = { ...prev };
+          delete next[subjectId];
+          return next;
+        });
       }
     },
-    [selected, soundOn, dayQuery, savingId, effectiveStatus],
+    [selected, soundOn, dayQuery, savingIds, effectiveStatus, baselineReady, cutoffs],
   );
 
   const selectedRef = useRef<HTMLButtonElement | null>(null);
@@ -377,6 +432,10 @@ export function History() {
     selectedRef.current?.scrollIntoView?.({ block: "nearest", inline: "center" });
   }, [selected, days.length]);
 
+  const coveredCount = groups.filter((g) => {
+    const cutoff = cutoffs[g.subject_id];
+    return typeof cutoff === "string" && selected <= cutoff;
+  }).length;
   const markedCount = groups.filter((g) => {
     const state = Object.hasOwn(local, g.subject_id)
       ? local[g.subject_id]
@@ -436,6 +495,7 @@ export function History() {
             <p className="text-[11px] text-ink-faint mt-0.5 tabular-nums">
               {selected === yesterdayISO ? "Yesterday · " : ""}
               {groups.length} session{groups.length === 1 ? "" : "s"} · {markedCount} marked
+              {coveredCount > 0 ? ` · ${coveredCount} in baseline` : ""}
             </p>
           </div>
         </div>
@@ -443,6 +503,19 @@ export function History() {
         {saveError && (
           <p role="alert" className="nb-fade text-[12px] font-medium text-danger mb-2 px-0.5">
             {saveError}
+          </p>
+        )}
+
+        {baselineQuery.error && (
+          <p role="alert" className="nb-fade text-[12px] font-medium text-danger mb-2 px-0.5">
+            Couldn&apos;t check baseline coverage.{" "}
+            <button
+              type="button"
+              onClick={() => baselineQuery.refetch()}
+              className="nb-focusable underline underline-offset-2"
+            >
+              Retry
+            </button>
           </p>
         )}
 
@@ -502,7 +575,10 @@ export function History() {
               <HistoryGroups
                 groups={groups}
                 local={local}
-                savingId={savingId}
+                savingIds={savingIds}
+                selected={selected}
+                cutoffs={cutoffs}
+                baselineReady={baselineReady}
                 onSave={handleSave}
               />
             </div>

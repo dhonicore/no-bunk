@@ -14,6 +14,7 @@ import type {
   TodayForecastResponse,
   WeekTimetableResponse,
   UpcomingForecastResponse,
+  BaselinesResponse,
 } from "../types";
 import { getAccessToken } from "./auth";
 
@@ -203,6 +204,11 @@ export async function deleteAttendance(
     `/api/attendance/record?${params.toString()}`,
     { method: "DELETE" },
   );
+}
+
+/** Per-subject baseline rows, including the coverage cutoff History uses. */
+export async function fetchBaselines(): Promise<BaselinesResponse> {
+  return apiFetch<BaselinesResponse>(`/api/attendance/baseline`);
 }
 
 // ── Onboarding API ─────────────────────────────────────────

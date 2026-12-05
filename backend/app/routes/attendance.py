@@ -179,7 +179,7 @@ def _check_baseline_overlap(db, user_id: str, subject_id: str, target_date: _dat
             if target_date <= as_of:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Attendance for {target_date.isoformat()} is already covered by baseline (up to {as_of.isoformat()}). Use onboarding to adjust past attendance.",
+                    detail=f"Attendance for {target_date.isoformat()} is already covered by your onboarding baseline (up to {as_of.isoformat()}). Per-class edits start after that date.",
                 )
             return
 
@@ -248,7 +248,7 @@ def _check_baseline_overlap_batched(
             if target_date <= as_of:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Attendance for {target_date.isoformat()} is already covered by baseline (up to {as_of.isoformat()}). Use onboarding to adjust past attendance.",
+                    detail=f"Attendance for {target_date.isoformat()} is already covered by your onboarding baseline (up to {as_of.isoformat()}). Per-class edits start after that date.",
                 )
             continue
         created = baseline_created_date(row.get("created_at"))

@@ -235,7 +235,7 @@ def test_bulk_overlap_still_rejects_covered_date():
                 {"subject_id": "math", "date": TODAY.isoformat(), "status": "present"},
             ]}, headers={"Authorization": "Bearer x"})
         assert resp.status_code == 400, resp.text
-        assert "already covered by baseline" in resp.text
+        assert "already covered by your onboarding baseline" in resp.text
         print("  OK  batched overlap still 400s on covered dates")
     finally:
         _release()
@@ -336,3 +336,60 @@ def test_server_timing_header_present():
     timing = resp.headers.get("server-timing", "")
     assert "total;dur=" in timing, f"missing Server-Timing, got {timing!r}"
     print(f"  OK  Server-Timing present: {timing}")
+
+
+def test_baseline_endpoint_exposes_coverage_cutoff():
+    """History reads this existing endpoint to know which days are editable."""
+    store = _store()
+    store["attendance_baselines"] = [{
+        "user_id": USER, "subject_id": "math", "conducted": 4,
+        "present": 3, "as_of_date": "2026-09-22",
+    }]
+    db = _CountingDB(store)
+    client = _client(db)
+    try:
+        resp = client.get(
+            "/api/attendance/baseline",
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 200, resp.text
+        baselines = resp.json()["baselines"]
+        math = next(b for b in baselines if b["subject_id"] == "math")
+        assert math["as_of_date"] == "2026-09-22"
+        print("  OK  /api/attendance/baseline exposes as_of_date")
+    finally:
+        _release()
+
+
+def test_record_rejects_baseline_covered_date_and_accepts_after_cutoff():
+    """The write path's baseline rule is the root cause History must respect."""
+    store = _store()
+    store["attendance_baselines"] = [{
+        "user_id": USER, "subject_id": "math", "conducted": 4,
+        "present": 3, "as_of_date": "2026-09-22",
+    }]
+    db = _CountingDB(store)
+    client = _client(db)
+    try:
+        with patch("app.routes.attendance.today_local", return_value=TODAY):
+            covered = client.post(
+                "/api/attendance/record",
+                json={"subject_id": "math", "date": "2026-09-16", "status": "present"},
+                headers={"Authorization": "Bearer x"},
+            )
+            assert covered.status_code == 400, covered.text
+            assert "covered by your onboarding baseline" in covered.json()["detail"]
+
+            after = client.post(
+                "/api/attendance/record",
+                json={"subject_id": "math", "date": "2026-09-23", "status": "present"},
+                headers={"Authorization": "Bearer x"},
+            )
+            assert after.status_code == 200, after.text
+            assert any(
+                r.get("subject_id") == "math" and r.get("date") == "2026-09-23"
+                for r in store["attendance_records"]
+            )
+        print("  OK  covered date rejected; post-cutoff date accepted")
+    finally:
+        _release()

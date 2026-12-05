@@ -281,7 +281,7 @@ def test_record_on_or_before_as_of_rejected():
             raise AssertionError(f"{covered} is covered by as_of 2026-09-12 and must be rejected")
         except HTTPException as e:
             assert e.status_code == 400
-            assert "already covered by baseline" in e.detail
+            assert "already covered by your onboarding baseline" in e.detail
 
     check(date(2026, 9, 15))  # after the cutoff → allowed
 

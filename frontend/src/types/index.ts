@@ -179,6 +179,12 @@ export interface TodayForecastResponse {
   status_target?: number;
   /** User goal these verdicts were computed against (planning). */
   planning_target?: number;
+  /**
+   * Per-subject baseline coverage cutoff (ISO date). A day on or before
+   * this date is already represented by the aggregate onboarding baseline;
+   * the write path rejects per-class edits for it.
+   */
+  baseline_cutoffs?: Record<string, string | null>;
   classes: TodayForecastClass[];
 }
 
@@ -223,6 +229,25 @@ export interface ScheduledCountsResponse {
   semester_start: string;
   today: string;
   subjects: ScheduledSubject[];
+}
+
+// ── Attendance baselines (coverage cutoff for History edits) ──
+
+export interface AttendanceBaseline {
+  id: string;
+  user_id: string;
+  subject_id: string;
+  conducted: number;
+  present: number;
+  /** Last date covered by this aggregate baseline (inclusive). */
+  as_of_date: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  subjects?: { name: string | null; is_lab: boolean };
+}
+
+export interface BaselinesResponse {
+  baselines: AttendanceBaseline[];
 }
 
 // ── Batched upcoming forecast (single-request replacement for 7× /forecast/today) ──

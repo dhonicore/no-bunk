@@ -9,6 +9,7 @@ import {
   fetchHome,
   fetchTodayForecast,
   fetchSemesterForecast,
+  fetchBaselines,
   recordAttendance,
   deleteAttendance,
   patchUser,
@@ -20,6 +21,7 @@ vi.mock('../lib/api', () => ({
   mapDashboardResponse: vi.fn((raw) => raw),
   fetchTodayForecast: vi.fn(),
   fetchSemesterForecast: vi.fn(),
+  fetchBaselines: vi.fn(),
   fetchUpcomingForecast: vi.fn(),
   recordAttendance: vi.fn(),
   deleteAttendance: vi.fn(),
@@ -220,11 +222,13 @@ beforeEach(() => {
     'upcoming-forecast',
     'week-timetable',
     'user-profile',
+    'attendance-baseline',
   ]) {
     invalidateCache(key);
   }
   clearHistoryCache();
   vi.mocked(fetchSemesterForecast).mockResolvedValue(SEM_BOUNDS as never);
+  vi.mocked(fetchBaselines).mockResolvedValue({ baselines: [] } as never);
   vi.mocked(fetchHome).mockResolvedValue({
     dashboard: DASH_FIXTURE,
     today: dayFixture('2026-09-20'),
@@ -361,6 +365,78 @@ describe('attendance history', () => {
     resolvePost();
     await waitFor(() =>
       expect(tapped).toHaveAttribute('aria-pressed', 'true'),
+    );
+  });
+
+  it('disables per-class edits for a day covered by the onboarding baseline', async () => {
+    mockDayEcho();
+    vi.mocked(fetchBaselines).mockResolvedValue({
+      baselines: [
+        { subject_id: 'ddco', as_of_date: '2026-09-20' },
+        { subject_id: 'dsalab', as_of_date: '2026-09-20' },
+      ],
+    } as never);
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    expect(screen.getAllByText('In baseline')).toHaveLength(2);
+    const present = screen.getByRole('button', { name: 'Present DDCO' });
+    expect(present).toBeDisabled();
+    fireEvent.click(present);
+    expect(vi.mocked(recordAttendance)).not.toHaveBeenCalled();
+    expect(
+      screen.getAllByText(/Included in your onboarding baseline/).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it('allows marking a day after the baseline cutoff', async () => {
+    mockDayEcho();
+    vi.mocked(fetchBaselines).mockResolvedValue({
+      baselines: [
+        { subject_id: 'ddco', as_of_date: '2026-09-19' },
+        { subject_id: 'dsalab', as_of_date: '2026-09-19' },
+      ],
+    } as never);
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    const present = screen.getByRole('button', { name: 'Present DDCO' });
+    expect(present).not.toBeDisabled();
+    fireEvent.click(present);
+    await waitFor(() =>
+      expect(vi.mocked(recordAttendance)).toHaveBeenCalledWith(
+        'ddco',
+        '2026-09-20',
+        'present',
+      ),
+    );
+  });
+
+  it('tracks in-flight saves per subject', async () => {
+    const resolvers: Record<string, () => void> = {};
+    vi.mocked(recordAttendance).mockImplementation(
+      (subjectId: string) =>
+        new Promise<void>((resolve) => {
+          resolvers[subjectId] = resolve;
+        }),
+    );
+    const base = dayFixture('2026-09-20').classes[0];
+    mockDayEcho([
+      { ...base, subject_id: 'alpha', subject_name: 'Alpha', recorded_status: null },
+      { ...base, subject_id: 'beta', subject_name: 'Beta', recorded_status: null },
+    ]);
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('Alpha')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present Alpha' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Present Beta' }));
+
+    await waitFor(() => expect(screen.getAllByRole('status')).toHaveLength(2));
+    resolvers['alpha']();
+    await waitFor(() => expect(screen.getAllByRole('status')).toHaveLength(1));
+    resolvers['beta']();
+    await waitFor(() =>
+      expect(screen.queryByRole('status')).not.toBeInTheDocument(),
     );
   });
 
