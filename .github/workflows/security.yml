@@ -149,6 +149,41 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
+  integration-postgres:
+    name: Authenticated integration (real PostgreSQL + PostgREST)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: nobunk
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d nobunk"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run authenticated integration suite
+        run: |
+          python scripts/run_integration_tests.py \
+            --db-url postgresql://postgres:postgres@127.0.0.1:5432/nobunk \
+            --reset-db
+
   frontend:
     name: Frontend test, lint, build
     runs-on: ubuntu-latest

@@ -5,6 +5,12 @@
 DO $$ BEGIN CREATE ROLE anon NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE ROLE authenticated NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE ROLE service_role NOLOGIN BYPASSRLS; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+    CREATE ROLE authenticator LOGIN PASSWORD 'authpass' NOINHERIT;
+EXCEPTION WHEN duplicate_object THEN
+    ALTER ROLE authenticator LOGIN PASSWORD 'authpass' NOINHERIT;
+END $$;
+GRANT anon, authenticated, service_role TO authenticator;
 
 CREATE SCHEMA IF NOT EXISTS auth;
 

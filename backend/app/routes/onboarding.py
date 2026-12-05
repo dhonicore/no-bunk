@@ -46,15 +46,17 @@ def set_cohort(
             detail="Section is not part of this semester's timetable",
         )
     valid_batches = {e.get("batch") for e in section_entries if e.get("batch") is not None}
-    if payload.batch is not None and payload.batch not in valid_batches:
-        raise HTTPException(
-            status_code=400,
-            detail="Batch is not part of this section's timetable",
-        )
-    if payload.batch is None and valid_batches:
+    if payload.batch is None:
+        # users.batch is NOT NULL in the schema; accepting None here would
+        # reach Postgres and surface as a 500. Fail with a validation error.
         raise HTTPException(
             status_code=400,
             detail="Select a batch for this section",
+        )
+    if payload.batch not in valid_batches:
+        raise HTTPException(
+            status_code=400,
+            detail="Batch is not part of this section's timetable",
         )
 
     try:

@@ -109,10 +109,17 @@ cd backend && python3 -m pytest -q
 cd backend && python3 scripts/check_migrations.py
 cd backend && python3 scripts/scan_secrets.py
 cd backend && SUPABASE_DB_URL=... python3 scripts/verify_rls_policies.py
+cd backend && python3 scripts/run_integration_tests.py --db-url ... --reset-db
 cd frontend && npm test -- --run
 cd frontend && npm run lint
 cd frontend && npm run build
 ```
+
+The integration suite starts a disposable PostgreSQL/PostgREST environment
+and exercises authenticated flows, RLS and concurrency. See
+`backend/docs/TESTING.md`. The post-deployment smoke test is
+`backend/scripts/smoke_test.py` (read-only unless `--allow-write` on a
+disposable account).
 
 ## Deployment
 
