@@ -96,6 +96,19 @@ def check(directory: Path = MIGRATIONS) -> list[str]:
             if "DROP CONSTRAINT IF EXISTS attendance_records_session_count_positive" not in text:
                 problems.append(f"{name}: constraint add is not idempotent")
 
+        # 013 must be safe to re-run and must swap the key, not merely add a
+        # column. These markers are the contract the runbook verifies.
+        if name == "013_record_session_index.sql":
+            for marker in (
+                "ADD COLUMN IF NOT EXISTS session_index",
+                "DROP CONSTRAINT IF EXISTS attendance_records_user_subject_date_slot_key",
+                "UNIQUE (user_id, subject_id, date, session_index)",
+                "attendance_records_session_index_bounds",
+                "NOT VALID",
+            ):
+                if marker not in text:
+                    problems.append(f"{name}: missing 013 marker {marker!r}")
+
         # The final migration must be self-contained: drop every permissive
         # policy on every table and re-create the user-scoped policies, so a
         # later re-run of 004 cannot silently reopen user tables.

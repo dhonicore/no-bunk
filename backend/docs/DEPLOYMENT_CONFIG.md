@@ -68,11 +68,25 @@ Expect `Access-Control-Allow-Origin: https://nobunk.vercel.app`,
 `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `VITE_API_BASE` (backend
 URL in production). The anon/publishable key is public by design.
 
-## Health endpoint
+## Health and readiness endpoints
 
-`GET /api/health` intentionally returns only `{"status": "ok"}`. It does not
-expose a version, commit SHA or host details. Monitoring that previously read
-`commit` or `version` must use the platform's deploy metadata instead.
+`GET /api/health` is liveness only and intentionally returns only
+`{"status": "ok"}`. It does not expose a version, commit SHA or host details.
+Monitoring that previously read `commit` or `version` must use the platform's
+deploy metadata instead.
+
+`GET /api/ready` is readiness. It probes the database and required schema:
+
+| Response | Meaning |
+|---|---|
+| 200 `{"status":"ready"}` | database reachable, required schema and 013 present |
+| 200 `{"status":"degraded"}` | database reachable, pre-013 aggregate path supported; per-slot writes disabled |
+| 503 `{"status":"not_ready"}` | database unreachable or a required schema object is missing |
+
+Configure the Render health check path to `/api/ready` so an incompatible
+release is not promoted. The pre-013 `degraded` state is deliberately 200:
+rolling deploys must remain possible while migration 013 is pending. Use
+`/api/health` for process liveness and `/api/ready` for traffic readiness.
 
 ## RLS state
 

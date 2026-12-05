@@ -12,6 +12,8 @@ from app.core.error_handling import UnhandledExceptionMiddleware
 from app.core.errors import DependencyError
 from app.core.http_security import SecurityHeadersApp, ServerTimingMiddleware
 from app.core.ratelimit import RateLimitMiddleware
+from app.core.schema import get_schema_status
+from app.core.database import get_db
 
 logger = logging.getLogger(__name__)
 from app.routes import (
@@ -126,9 +128,49 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     def health():
-        # Deliberately minimal: no commit SHA, host, version detail, or any
-        # other information useful for targeting a known vulnerable deploy.
+        # Liveness only: the process is up and serving. Deliberately minimal:
+        # no commit SHA, host, version detail, or any other information useful
+        # for targeting a known vulnerable deploy. Readiness is /api/ready.
         return {"status": "ok"}
+
+    @app.get("/api/ready")
+    def ready():
+        """Readiness: database reachable and required schema present.
+
+        Returns 200 for ready/degraded (pre-013 is a supported rolling-deploy
+        state) and 503 when a required dependency or schema object is missing.
+        """
+        try:
+            status = get_schema_status(get_db())
+        except Exception as exc:  # noqa: BLE001 - readiness must never 500
+            logger.warning("readiness probe failed: %s", type(exc).__name__)
+            return JSONResponse(
+                {"status": "not_ready", "database": "unavailable"},
+                status_code=503,
+                headers={"Retry-After": "5"},
+            )
+        if not status.ready:
+            logger.warning(
+                "readiness: required schema missing: %s",
+                ",".join(status.missing_required),
+            )
+            return JSONResponse(
+                {
+                    "status": "not_ready",
+                    "database": "ok",
+                    "schema_version": status.schema_version,
+                    "required_schema_version": status.as_dict()["required_schema_version"],
+                },
+                status_code=503,
+                headers={"Retry-After": "5"},
+            )
+        return {
+            "status": "degraded" if status.degraded else "ready",
+            "database": "ok",
+            "schema_version": status.schema_version,
+            "required_schema_version": status.as_dict()["required_schema_version"],
+            "capabilities": status.capabilities,
+        }
 
     @app.get("/api/version")
     def version(user_id: str = Depends(get_current_user_id)):

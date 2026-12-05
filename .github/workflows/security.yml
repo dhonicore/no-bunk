@@ -41,6 +41,73 @@ jobs:
       - run: python -m pytest -q
       - run: python scripts/check_migrations.py
 
+  migration-postgres:
+    name: Migrations on isolated PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: nobunk
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d nobunk"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      SUPABASE_DB_URL: postgresql://postgres:postgres@127.0.0.1:5432/nobunk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install "psycopg[binary]==3.2.10"
+      - name: Bootstrap Supabase-compatible roles and auth.uid()
+        run: psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f backend/scripts/test_db_bootstrap.sql
+      - name: Apply production migrations in order (013 included)
+        run: |
+          set -euo pipefail
+          for f in \
+            001_initial_schema.sql 005_rls_production.sql 006_baseline_as_of_date.sql \
+            007_cancel_subject_override.sql 008_baseline_as_of_review.sql \
+            009_shared_tables_read_only.sql 010_record_session_count.sql \
+            011_drop_legacy_permissive_policies.sql 012_hardening.sql \
+            013_record_session_index.sql; do
+            echo "Applying $f"
+            psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f "backend/migrations/$f"
+          done
+          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f backend/scripts/test_db_grants.sql
+      - name: Required schema and migration 013
+        run: python backend/scripts/check_schema_readiness.py --require-013
+      - name: RLS, grants, guard triggers and final state
+        run: python backend/scripts/verify_rls_policies.py
+      - name: Pre-013 rolling-deploy compatibility
+        run: |
+          set -euo pipefail
+          export PGPASSWORD=postgres
+          createdb -h 127.0.0.1 -U postgres nobunk_pre013
+          PRE_DSN="postgresql://postgres:postgres@127.0.0.1:5432/nobunk_pre013"
+          psql "$PRE_DSN" -v ON_ERROR_STOP=1 -f backend/scripts/test_db_bootstrap.sql
+          for f in \
+            001_initial_schema.sql 005_rls_production.sql 006_baseline_as_of_date.sql \
+            007_cancel_subject_override.sql 008_baseline_as_of_review.sql \
+            009_shared_tables_read_only.sql 010_record_session_count.sql \
+            011_drop_legacy_permissive_policies.sql 012_hardening.sql; do
+            psql "$PRE_DSN" -v ON_ERROR_STOP=1 -f "backend/migrations/$f"
+          done
+          psql "$PRE_DSN" -v ON_ERROR_STOP=1 -f backend/scripts/test_db_grants.sql
+          # Aggregate path must remain deployable before 013.
+          SUPABASE_DB_URL="$PRE_DSN" python backend/scripts/check_schema_readiness.py
+          # A post-migration verification must fail when 013 is absent.
+          if SUPABASE_DB_URL="$PRE_DSN" python backend/scripts/check_schema_readiness.py --require-013; then
+            echo "ERROR: --require-013 passed without migration 013"
+            exit 1
+          fi
+
+
   rls-policies:
     name: Verify deployed RLS policy state
     # PR code (including same-repo branches) must never receive the DSN.
