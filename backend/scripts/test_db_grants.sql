@@ -21,3 +21,22 @@ GRANT SELECT ON
     TO anon, authenticated;
 
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
+
+-- Restored dumps with --no-acl lose the 012/014 function REVOKEs. Public
+-- functions are trigger helpers only; no client needs EXECUTE.
+DO $$
+DECLARE
+    r record;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS signature
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+    LOOP
+        EXECUTE format(
+            'REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated',
+            r.signature
+        );
+    END LOOP;
+END $$;

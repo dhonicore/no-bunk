@@ -84,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           pg_dump "$SUPABASE_DB_URL" \
-            --schema=public --format=custom --no-owner \
+            --schema=public --format=custom --no-owner --no-acl \
             --file /tmp/production.dump
           sha256sum /tmp/production.dump | tee /tmp/production.dump.sha256
           ls -l /tmp/production.dump
@@ -98,6 +98,8 @@ jobs:
           pg_restore --no-owner --dbname "$RESTORE_DSN" /tmp/production.dump
           psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
             -c "GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;"
+          psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
+            -f backend/scripts/test_db_grants.sql
 
           python backend/scripts/compare_database_snapshots.py \
             --source-db-url "$SUPABASE_DB_URL" \
