@@ -22,6 +22,14 @@ GRANT SELECT ON
 
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
 
+DO $$
+BEGIN
+    IF to_regclass('public.schema_capabilities') IS NOT NULL THEN
+        EXECUTE 'GRANT SELECT ON public.schema_capabilities TO anon, authenticated';
+        EXECUTE 'REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.schema_capabilities FROM anon, authenticated';
+    END IF;
+END $$;
+
 -- Restored dumps with --no-acl lose the 012/014 function REVOKEs. Public
 -- functions are trigger helpers only; no client needs EXECUTE.
 DO $$
