@@ -161,7 +161,12 @@ describe('TodayClassCard rendering', () => {
   it('shows Safe to miss with projected attendance and actions when not recorded', () => {
     const cls = makeClass(
       { attended: 18, total: 20, percentage: 90, safeBunks: 1 },
-      { can_bunk_today: true, after_skip_percentage: 85.7, reason: 'Skipping drops to 85.7% (target 85%)' },
+      {
+        can_bunk_today: true,
+        after_skip_percentage: 85.7,
+        reason: 'Skipping drops to 85.7% (target 85%)',
+        below_target: false,
+      },
     );
     renderCard(cls);
     expect(screen.getByText('Safe to miss')).toBeInTheDocument();
@@ -175,7 +180,12 @@ describe('TodayClassCard rendering', () => {
   it('shows Attend with the backend projected reason when unsafe', () => {
     const cls = makeClass(
       { attended: 18, total: 21, percentage: 85.7, safeBunks: 0 },
-      { can_bunk_today: false, after_skip_percentage: 81.8, reason: 'Skipping drops to 81.8% — below target 85%' },
+      {
+        can_bunk_today: false,
+        after_skip_percentage: 81.8,
+        reason: 'Skipping drops to 81.8% — below target 85%',
+        below_target: false,
+      },
     );
     renderCard(cls);
     expect(screen.getByText('Attend')).toBeInTheDocument();
@@ -213,6 +223,57 @@ describe('TodayClassCard rendering', () => {
       screen.getByText(
         'No attendance recorded yet. Mark this class to start tracking.',
       ),
+    ).toBeInTheDocument();
+    expect(container.querySelector('.nb-card-safe')).toBeNull();
+  });
+
+  it('never shows Safe to miss when the exact below_target flag is missing', () => {
+    const cls = makeClass(
+      { attended: 18, total: 20, percentage: 90, safeBunks: 1 },
+      { can_bunk_today: true, after_skip_percentage: 85.7, reason: '' },
+    );
+    const { container } = renderCard(cls);
+    expect(screen.getByText('Attend')).toBeInTheDocument();
+    expect(screen.queryByText('Safe to miss')).not.toBeInTheDocument();
+    expect(
+      screen.getByText('Attendance status is updating. Check again before skipping.'),
+    ).toBeInTheDocument();
+    expect(container.querySelector('.nb-card-safe')).toBeNull();
+  });
+
+  it('never shows Safe to miss when the exact below_target flag is null', () => {
+    const cls = makeClass(
+      { attended: 18, total: 20, percentage: 90, safeBunks: 1 },
+      {
+        can_bunk_today: true,
+        after_skip_percentage: 85.7,
+        reason: '',
+        below_target: null as unknown as boolean,
+      },
+    );
+    renderCard(cls);
+    expect(screen.getByText('Attend')).toBeInTheDocument();
+    expect(screen.queryByText('Safe to miss')).not.toBeInTheDocument();
+  });
+
+  it('shows Updating and never Safe to miss while the goal forecast is stale', () => {
+    const cls = makeClass(
+      { attended: 18, total: 20, percentage: 90, safeBunks: 1 },
+      { can_bunk_today: true, after_skip_percentage: 85.7, reason: '' },
+    );
+    const { container } = render(
+      <TodayClassCard
+        classItem={cls}
+        index={0}
+        isRecording={false}
+        stale
+        onRecord={() => {}}
+      />,
+    );
+    expect(screen.getByText('Updating')).toBeInTheDocument();
+    expect(screen.queryByText('Safe to miss')).not.toBeInTheDocument();
+    expect(
+      screen.getByText('Checking this class against your new goal.'),
     ).toBeInTheDocument();
     expect(container.querySelector('.nb-card-safe')).toBeNull();
   });
@@ -311,7 +372,12 @@ describe('TodayClassCard rendering', () => {
   it('a safe verdict is green even when the phase status is borderline', () => {
     const cls = makeClass(
       { attended: 18, total: 20, percentage: 90, safeBunks: 1, status: 'borderline' },
-      { can_bunk_today: true, after_skip_percentage: 85.7, reason: 'Skipping drops to 85.7% (target 85%)' },
+      {
+        can_bunk_today: true,
+        after_skip_percentage: 85.7,
+        reason: 'Skipping drops to 85.7% (target 85%)',
+        below_target: false,
+      },
     );
     const { container } = renderCard(cls);
     expect(container.querySelector('.nb-card-safe')).not.toBeNull();
@@ -322,7 +388,12 @@ describe('TodayClassCard rendering', () => {
   it('an unsafe verdict stays red even when the phase status is borderline', () => {
     const cls = makeClass(
       { attended: 18, total: 21, percentage: 85.7, safeBunks: 0, status: 'borderline' },
-      { can_bunk_today: false, after_skip_percentage: 81.8, reason: 'Skipping drops to 81.8% — below target 85%' },
+      {
+        can_bunk_today: false,
+        after_skip_percentage: 81.8,
+        reason: 'Skipping drops to 81.8% — below target 85%',
+        below_target: false,
+      },
     );
     const { container } = renderCard(cls);
     expect(container.querySelector('.nb-card-danger')).not.toBeNull();

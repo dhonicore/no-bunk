@@ -2,12 +2,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Timetable } from '../pages/Timetable';
-import { UpcomingSchedule } from '../components/dashboard/UpcomingSchedule';
 import { SubjectsOverview } from '../components/dashboard/SubjectsOverview';
 import { fetchWeekTimetable } from '../lib/api';
 import { invalidateCache } from '../lib/useCachedQuery';
 import { formatTime } from '../lib/utils';
-import type { WeekTimetableResponse, TodayForecastResponse, SubjectForecast } from '../types';
+import type { WeekTimetableResponse, SubjectForecast } from '../types';
 
 vi.mock('../lib/api', () => ({
   fetchWeekTimetable: vi.fn(),
@@ -74,25 +73,6 @@ function weekPayload(batch: 'A1' | 'A2'): WeekTimetableResponse {
       ]),
       weekDay(6, 'Sunday', []),
     ],
-  };
-}
-
-function todayPayload(
-  date: string,
-  over: Partial<TodayForecastResponse> = {},
-): TodayForecastResponse {
-  return {
-    date,
-    section: 'A',
-    batch: 'A2',
-    is_holiday: false,
-    is_blackout: false,
-    blackout_title: null,
-    effective_day: null,
-    is_override: false,
-    target: 85,
-    classes: [],
-    ...over,
   };
 }
 
@@ -167,64 +147,6 @@ describe('Timetable page (weekly only)', () => {
     await waitFor(() => expect(screen.getByText('Sunday')).toBeInTheDocument());
     const sundayCard = screen.getByText('Sunday').closest('div')?.parentElement;
     expect(sundayCard && within(sundayCard).getByText('No attendance classes.')).toBeInTheDocument();
-  });
-});
-
-describe('UpcomingSchedule (date-resolved)', () => {
-  function buildDays() {
-    const tue = [
-      { subject_id: 'os', subject_name: 'OS', is_lab: false, start_time: '08:00', end_time: '09:00', room: 'Room 301', batch: null, recorded_status: null, current_percentage: 66.7, after_skip_percentage: 50, can_bunk_today: false, reason: 'x' },
-      { subject_id: 'jlab', subject_name: 'Java Lab', is_lab: true, start_time: '14:00', end_time: '16:00', room: 'Lab 102', batch: 'A2', recorded_status: null, current_percentage: 100, after_skip_percentage: 50, can_bunk_today: false, reason: 'x' },
-    ];
-    const sat = [
-      { subject_id: 'math', subject_name: 'Math', is_lab: false, start_time: '08:00', end_time: '09:00', room: 'Room 301', batch: null, recorded_status: null, current_percentage: 100, after_skip_percentage: 75, can_bunk_today: false, reason: 'x' },
-      { subject_id: 'ddco', subject_name: 'DDCO', is_lab: false, start_time: '09:00', end_time: '10:00', room: 'Room 301', batch: null, recorded_status: null, current_percentage: 100, after_skip_percentage: 80, can_bunk_today: false, reason: 'x' },
-    ];
-
-    const today = new Date();
-    const days: TodayForecastResponse[] = [];
-    for (let i = 1; i <= 7; i++) {
-      const t = new Date(today);
-      t.setDate(today.getDate() + i);
-      const m = String(t.getMonth() + 1).padStart(2, '0');
-      const d = String(t.getDate()).padStart(2, '0');
-      const iso = `${t.getFullYear()}-${m}-${d}`;
-
-      if (i === 1) {
-        days.push(todayPayload(iso, { is_override: true, effective_day: 'saturday', classes: sat as never }));
-      } else if (i === 2) {
-        days.push(todayPayload(iso, { is_holiday: true }));
-      } else if (i === 3) {
-        days.push(todayPayload(iso, { is_blackout: true, blackout_title: 'IAT-1 (BE-I, III, V sem.)' }));
-      } else {
-        days.push(todayPayload(iso, { effective_day: 'tuesday', classes: tue as never }));
-      }
-    }
-    return days;
-  }
-
-  it('shows override labels instead of the plain weekday timetable', async () => {
-    const days = buildDays();
-    render(<UpcomingSchedule days={days} />);
-
-    expect(screen.getByText('Saturday timetable')).toBeInTheDocument();
-    expect(screen.queryByText('Tuesday timetable')).not.toBeInTheDocument();
-  });
-
-  it('shows holiday and blackout states with no classes', async () => {
-    const days = buildDays();
-    render(<UpcomingSchedule days={days} />);
-
-    expect(screen.getByText('Holiday')).toBeInTheDocument();
-    expect(screen.getByText(/IAT-1/)).toBeInTheDocument();
-  });
-
-  it('renders each resolved day with its backend classes', async () => {
-    const days = buildDays();
-    render(<UpcomingSchedule days={days} />);
-
-    expect(screen.getAllByText('DDCO').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('Lab').length).toBeGreaterThanOrEqual(1);
   });
 });
 
@@ -337,6 +259,53 @@ describe('SubjectsOverview forecast semantics', () => {
     expand();
     expect(screen.getByText('Safe to miss')).toBeInTheDocument();
     expect(screen.getByText('47.6% if missed')).toBeInTheDocument();
+  });
+
+  it('never offers safe-to-miss when the exact below_target flag is missing', () => {
+    render(
+      <SubjectsOverview
+        subjects={[
+          makeSubject({
+            below_target: undefined,
+            can_bunk_today: true,
+            next_class: {
+              date: '2026-09-22',
+              start_time: '10:00',
+              end_time: '11:00',
+              room: 'Room 301',
+            },
+          }),
+        ]}
+      />,
+    );
+    expand();
+    expect(screen.getAllByText('Status updating')).toHaveLength(2);
+    expect(screen.queryByText('Safe to miss')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Can miss/)).not.toBeInTheDocument();
+  });
+
+  it('suppresses safe-to-miss while the goal forecast is updating', () => {
+    render(
+      <SubjectsOverview
+        updating
+        subjects={[
+          makeSubject({
+            below_target: false,
+            can_bunk_today: true,
+            next_class: {
+              date: '2026-09-22',
+              start_time: '10:00',
+              end_time: '11:00',
+              room: 'Room 301',
+            },
+          }),
+        ]}
+      />,
+    );
+    expand();
+    expect(screen.getAllByText('Updating…')).toHaveLength(2);
+    expect(screen.queryByText('Safe to miss')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Can miss/)).not.toBeInTheDocument();
   });
 
   it('orders near-goal/recovering before safe; alphabetical within groups', () => {

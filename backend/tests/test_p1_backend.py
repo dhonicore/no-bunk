@@ -288,6 +288,14 @@ def test_home_collapses_fanout_and_folds_yesterday():
         assert body["today"]["date"] == TODAY.isoformat()
         assert len(body["upcoming"]["days"]) == 7
         assert body["pending_yesterday"] is False
+        # The exact recovery flag must be present on every subject/class
+        # shape the UI consumes, not just on can_bunk_next.
+        for subject in body["dashboard"]["subjects"]:
+            assert isinstance(subject["below_target"], bool), subject
+        for cls in body["today"]["classes"]:
+            assert isinstance(cls["below_target"], bool), cls
+        for subject in body["semester"]["subjects"]:
+            assert isinstance(subject["below_target"], bool), subject
         # One HTTP call replaces 5; DB budget is 3 (baselines+records+phases).
         assert db.calls.count("attendance_baselines") == 1
         assert db.calls.count("attendance_records") == 1

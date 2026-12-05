@@ -181,6 +181,7 @@ export function Dashboard() {
     if (pendingTarget !== null && dash?.planningTarget === pendingTarget) {
       if (pendingTargetRef.current === pendingTarget) pendingTargetRef.current = null;
       setPendingTarget(null);
+      setTargetError(null);
       if (targetWatchdogRef.current) {
         clearTimeout(targetWatchdogRef.current);
         targetWatchdogRef.current = null;
@@ -258,16 +259,17 @@ export function Dashboard() {
     const counts = { safe: 0, attend: 0, recovering: 0, unknown: 0 };
     for (const c of displayTodayClasses) {
       if (c.recordedStatus !== null) continue;
-      const tone = verdictToneFor(c);
+      const tone = verdictToneFor(c, forecastStale);
       if (tone === "safe") counts.safe += 1;
       else if (tone === "danger") counts.attend += 1;
       else if (tone === "warn") counts.recovering += 1;
       else counts.unknown += 1;
     }
     return counts;
-  }, [displayTodayClasses]);
+  }, [displayTodayClasses, forecastStale]);
 
   const todaySummary = useMemo(() => {
+    if (forecastStale) return "Updating forecast…";
     if (remainingToMark === 0) return "All marked";
     const parts: string[] = [];
     if (verdictCounts.safe > 0) parts.push(`${verdictCounts.safe} safe`);
@@ -275,14 +277,19 @@ export function Dashboard() {
     if (verdictCounts.recovering > 0) parts.push(`${verdictCounts.recovering} recovering`);
     if (verdictCounts.unknown > 0) parts.push(`${verdictCounts.unknown} unmarked`);
     return parts.join(" · ");
-  }, [remainingToMark, verdictCounts]);
+  }, [remainingToMark, verdictCounts, forecastStale]);
   const remainingSemester =
     semester?.overall?.total_remaining ??
     semesterSubjects.reduce((sum, s) => sum + s.remaining_classes, 0);
 
   const handleTargetChange = useCallback(
     async (target: number) => {
-      if (!dash || target === (pendingTargetRef.current ?? effectiveTarget)) return;
+      if (
+        !dash ||
+        (target === (pendingTargetRef.current ?? effectiveTarget) && !targetError)
+      ) {
+        return;
+      }
       const previousTarget = user?.attendance_target ?? effectiveTarget;
       if (soundOn) primeAudio();
       // Every state write below that happens after an `await` is gated on
@@ -302,9 +309,11 @@ export function Dashboard() {
       if (targetWatchdogRef.current) clearTimeout(targetWatchdogRef.current);
       const watchdog = setTimeout(() => {
         if (targetReqIdRef.current !== reqId) return;
-        if (pendingTargetRef.current === target) pendingTargetRef.current = null;
-        setPendingTarget(null);
-        setSavingTarget(false);
+        // The PATCH may have succeeded while the confirming refetch never
+        // landed. Keep the optimistic target and the stale guard in place:
+        // showing the old target's "safe to miss" verdicts would be worse
+        // than an explicit retryable error.
+        setTargetError("Couldn't refresh the forecast. Try again.");
       }, 8000);
       targetWatchdogRef.current = watchdog;
 
@@ -342,7 +351,7 @@ export function Dashboard() {
         }
       }
     },
-    [dash, user?.attendance_target, effectiveTarget, soundOn, setAttendanceTarget, homeQuery],
+    [dash, user?.attendance_target, effectiveTarget, soundOn, setAttendanceTarget, homeQuery, targetError],
   );
 
   const handleRecord = useCallback(
@@ -698,6 +707,7 @@ export function Dashboard() {
                 index={index}
                 isRecording={recordingIds[classItem.subject.id] === true}
                 undoing={undoIds[classItem.subject.id] === true}
+                stale={forecastStale}
                 onRecord={handleRecord}
                 onUndo={handleUndo}
               />

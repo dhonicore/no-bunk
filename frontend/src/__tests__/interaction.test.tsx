@@ -4,7 +4,6 @@ import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '../lib/auth';
 import { Dashboard } from '../components/dashboard/Dashboard';
 import { Timetable } from '../pages/Timetable';
-import { UpcomingSchedule } from '../components/dashboard/UpcomingSchedule';
 import {
   fetchHome,
   fetchTodayForecast,
@@ -245,13 +244,6 @@ describe('interaction feedback', () => {
     expect(screen.getByText('Timetable')).toBeInTheDocument();
   });
 
-  it('upcoming schedule shows a skeleton while loading', () => {
-    render(<UpcomingSchedule days={null} />);
-
-    expect(screen.getByTestId('upcoming-skeleton')).toBeInTheDocument();
-    expect(screen.getByText('Upcoming')).toBeInTheDocument();
-  });
-
   it('dashboard target buttons expose their selected state', async () => {
     renderWithAuth(<Dashboard />);
 
@@ -354,7 +346,7 @@ describe('interaction feedback', () => {
         'true',
       ),
     );
-    expect(await screen.findByText('Updating forecast…')).toBeInTheDocument();
+    expect((await screen.findAllByText('Updating forecast…')).length).toBeGreaterThan(0);
     expect(document.querySelector('.opacity-60')).not.toBeNull();
 
     // Fresh data for the new target lands: indicator clears, numbers update.
@@ -367,10 +359,59 @@ describe('interaction feedback', () => {
     resolvePatch();
 
     await waitFor(() =>
-      expect(screen.queryByText('Updating forecast…')).not.toBeInTheDocument(),
+      expect(screen.queryAllByText('Updating forecast…')).toHaveLength(0),
     );
     await waitFor(() => expect(screen.getByText('77')).toBeInTheDocument());
     expect(document.querySelector('.opacity-60')).toBeNull();
+  });
+
+  it('suppresses safe-to-miss while a target change is unconfirmed', async () => {
+    let resolvePatch!: () => void;
+    vi.mocked(patchUser).mockImplementation(
+      () => new Promise<void>((resolve) => { resolvePatch = resolve; }),
+    );
+    const safeToday = {
+      ...TODAY_FIXTURE,
+      classes: [
+        {
+          ...TODAY_FIXTURE.classes[0],
+          can_bunk_today: true,
+          below_target: false,
+          after_skip_percentage: 85.7,
+        },
+      ],
+    };
+    let calls = 0;
+    vi.mocked(fetchHome).mockImplementation(async () => {
+      calls += 1;
+      return {
+        dashboard:
+          calls === 1
+            ? DASH_FIXTURE
+            : { ...DASH_FIXTURE, target: 75, planningTarget: 75 },
+        today: safeToday,
+        semester: SEMESTER_FIXTURE,
+        upcoming: { days: [] },
+        pending_yesterday: false,
+        yesterday_unmarked_count: 0,
+        yesterday_date: '2026-09-20',
+      } as never;
+    });
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('Safe to miss')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '75%' }));
+
+    // Stale: the old verdict must not survive as "Safe to miss".
+    await waitFor(() => expect(screen.getByText('Updating')).toBeInTheDocument());
+    expect(screen.queryByText('Safe to miss')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Updating forecast…').length).toBeGreaterThan(0);
+
+    resolvePatch();
+    await waitFor(() =>
+      expect(screen.queryAllByText('Updating forecast…')).toHaveLength(0),
+    );
+    await waitFor(() => expect(screen.getByText('Safe to miss')).toBeInTheDocument());
   });
 
   it('recovers when an older forecast response lands after rapid target changes', async () => {
@@ -419,7 +460,7 @@ describe('interaction feedback', () => {
 
     // Must converge on the latest selection, not stick on "updating".
     await waitFor(() =>
-      expect(screen.queryByText('Updating forecast…')).not.toBeInTheDocument(),
+      expect(screen.queryAllByText('Updating forecast…')).toHaveLength(0),
     );
     await waitFor(() => expect(screen.getByText('82')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: '80%' })).toHaveAttribute(

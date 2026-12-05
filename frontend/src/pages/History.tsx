@@ -237,10 +237,13 @@ export function History() {
   // lower bound at or before yesterday so the clamp can never ping-pong.
   const minISO = rawMin > yesterdayISO ? windowStart : rawMin;
 
-  const coerceParam = (raw: string | null): string => {
-    if (isValidISODate(raw) && raw <= todayISO) return raw;
-    return yesterdayISO;
-  };
+  const coerceParam = useCallback(
+    (raw: string | null): string => {
+      if (isValidISODate(raw) && raw <= todayISO) return raw;
+      return yesterdayISO;
+    },
+    [todayISO, yesterdayISO],
+  );
 
   const [selected, setSelected] = useState<string>(() => coerceParam(params.get("date")));
   const appliedParam = useRef<string | null>(null);
@@ -252,7 +255,7 @@ export function History() {
       appliedParam.current = q;
       setSelected(coerceParam(q));
     }
-  });
+  }, [params, coerceParam]);
   const select = (iso: string) => {
     appliedParam.current = iso;
     setSelected(iso);

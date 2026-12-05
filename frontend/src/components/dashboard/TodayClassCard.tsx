@@ -11,6 +11,8 @@ interface TodayClassCardProps {
   onRecord: (subjectId: string, status: "present" | "absent") => void;
   /** True while an undo (DELETE) is in flight for this card. */
   undoing?: boolean;
+  /** True while the displayed forecast belongs to a previous goal. */
+  stale?: boolean;
   /** When provided, a recorded card's verdict becomes tappable to undo.
       Omitted renders the legacy static verdict (backward compatible). */
   onUndo?: (subjectId: string) => void;
@@ -22,14 +24,22 @@ interface Verdict {
   explanation: string;
 }
 
-function verdictFor(classItem: TodayClass, afterSkip: string): Verdict {
+function verdictFor(
+  classItem: TodayClass,
+  afterSkip: string,
+  stale: boolean,
+): Verdict {
   const { canBunk, bunkReason, forecast, subject, belowTarget } = classItem;
   const target = formatPct(subject.target);
   const hasData = (forecast?.has_data ?? false) || subject.total > 0;
-  const recovering =
-    belowTarget ??
-    forecast?.below_target ??
-    false;
+
+  if (stale) {
+    return {
+      label: "Updating",
+      tone: "muted",
+      explanation: "Checking this class against your new goal.",
+    };
+  }
 
   if (!hasData) {
     return {
@@ -38,6 +48,24 @@ function verdictFor(classItem: TodayClass, afterSkip: string): Verdict {
       explanation: "No attendance recorded yet. Mark this class to start tracking.",
     };
   }
+
+  // The exact backend flag is required before claiming a class is safe to
+  // miss. An older backend may omit it; never infer safety from a missing
+  // or null value.
+  const belowKnown =
+    typeof belowTarget === "boolean" ||
+    typeof forecast?.below_target === "boolean";
+  if (!belowKnown) {
+    return {
+      label: "Attend",
+      tone: "muted",
+      explanation: "Attendance status is updating. Check again before skipping.",
+    };
+  }
+  const recovering =
+    typeof belowTarget === "boolean"
+      ? belowTarget
+      : forecast!.below_target === true;
 
   if (recovering) {
     if (forecast && !forecast.attainable) {
@@ -98,12 +126,12 @@ const toneCard: Record<VerdictTone, string> = {
   muted: "nb-card-static",
 };
 
-export function TodayClassCard({ classItem, index, isRecording, undoing = false, onRecord, onUndo }: TodayClassCardProps) {
+export function TodayClassCard({ classItem, index, isRecording, undoing = false, stale = false, onRecord, onUndo }: TodayClassCardProps) {
   const { subject, time, endTime, room, recordedStatus } = classItem;
   // The explanation must be stable: animate the big number, not the sentence.
   const afterSkip = formatPct(classItem.afterSkipPercentage);
   const current = formatPct(useAnimatedNumber(subject.percentage));
-  const verdict = verdictFor(classItem, afterSkip);
+  const verdict = verdictFor(classItem, afterSkip, stale);
   const hasData = (classItem.forecast?.has_data ?? false) || subject.total > 0;
   const isRecorded = recordedStatus !== null;
 

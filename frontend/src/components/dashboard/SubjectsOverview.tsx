@@ -21,6 +21,9 @@ type Tone = "safe" | "warn" | "danger" | "muted";
 
 function toneFor(s: SubjectForecast): Tone {
   if (!s.has_data) return "muted";
+  // An older backend may omit the exact goal flag. Never imply safety from
+  // a missing value; the row stays muted until the flag is present.
+  if (typeof s.below_target !== "boolean") return "muted";
   if (s.below_target) return s.attainable ? "warn" : "danger";
   // Above goal but no safe absence left: near the goal, not in danger.
   // The class-level verdict may still be "Attend"; the subject itself is
@@ -44,36 +47,45 @@ const toneDot: Record<Tone, string> = {
   muted: "bg-ink-faint",
 };
 
-function SubjectRow({ s }: { s: SubjectForecast }) {
+function SubjectRow({ s, updating }: { s: SubjectForecast; updating: boolean }) {
   const [open, setOpen] = useState(false);
-  const tone = toneFor(s);
+  const tone = updating ? "muted" : toneFor(s);
   const goal = s.planning_target ?? 85;
   const noData = !s.has_data;
   const hasNext = s.next_class !== null;
+  const belowKnown = typeof s.below_target === "boolean";
 
-  const nextVerdict = noData
-    ? "No data yet"
-    : !hasNext
-      ? "No upcoming class"
-      : s.below_target
-        ? s.attainable
-          ? "Attend to recover"
-          : "Attend"
-        : s.can_bunk_today
-          ? "Safe to miss"
-          : "Attend";
+  const nextVerdict = updating
+    ? "Updating…"
+    : noData
+      ? "No data yet"
+      : !belowKnown
+        ? "Status updating"
+        : !hasNext
+          ? "No upcoming class"
+          : s.below_target
+            ? s.attainable
+              ? "Attend to recover"
+              : "Attend"
+            : s.can_bunk_today
+              ? "Safe to miss"
+              : "Attend";
 
-  const semesterLine = noData
-    ? "—"
-    : s.remaining_classes === 0
-      ? s.below_target
-        ? "No classes left to recover"
-        : "No classes left"
-      : s.below_target
-        ? s.attainable
-          ? `${s.required_remaining_attendance} of ${s.remaining_classes} to reach goal`
-          : "Goal out of reach"
-        : `Can miss ${s.max_future_absences} of ${s.remaining_classes}`;
+  const semesterLine = updating
+    ? "Updating…"
+    : noData
+      ? "—"
+      : !belowKnown
+        ? "Status updating"
+        : s.remaining_classes === 0
+          ? s.below_target
+            ? "No classes left to recover"
+            : "No classes left"
+          : s.below_target
+            ? s.attainable
+              ? `${s.required_remaining_attendance} of ${s.remaining_classes} to reach goal`
+              : "Goal out of reach"
+            : `Can miss ${s.max_future_absences} of ${s.remaining_classes}`;
 
   return (
     <div>
@@ -199,7 +211,7 @@ export function SubjectsOverview({ subjects, updating = false, forecastKey = "ba
         )}
       >
         {ordered.map((s) => (
-          <SubjectRow key={s.subject_id} s={s} />
+          <SubjectRow key={s.subject_id} s={s} updating={updating} />
         ))}
       </div>
     </section>
