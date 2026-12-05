@@ -1,0 +1,160 @@
+name: production-migrate
+
+# Manual, backup-gated application of migrations 013 and 014.
+# Inspect mode is read-only. Apply mode requires:
+#   1. a verified pg_dump restored into an isolated PostgreSQL service;
+#   2. matching row counts and full-row hashes;
+#   3. the migrations applied successfully to the restored copy;
+#   4. the explicit confirmation string.
+# The dump stays on the ephemeral runner and is deleted; it is never uploaded.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "inspect (read-only) or apply (backup-gated migration)"
+        required: true
+        default: inspect
+        type: choice
+        options:
+          - inspect
+          - apply
+      confirm:
+        description: "Type APPLY_013_014 to authorize apply mode"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-migration
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    if: github.ref == 'refs/heads/main'
+    environment: production-database
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      restore:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: restore
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d restore"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      RESTORE_DSN: postgresql://postgres:postgres@127.0.0.1:5433/restore
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install PostgreSQL client and psycopg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          pip install "psycopg[binary]==3.2.10"
+
+      - name: Read-only production preflight
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          python backend/scripts/production_migration_preflight.py \
+            --json | tee /tmp/preflight.json
+
+      - name: Refuse apply without explicit confirmation
+        if: inputs.mode == 'apply' && inputs.confirm != 'APPLY_013_014'
+        run: |
+          echo "REFUSED: apply mode requires confirm=APPLY_013_014"
+          exit 1
+
+      - name: Create and verify a recoverable logical backup
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          pg_dump "$SUPABASE_DB_URL" \
+            --schema=public --format=custom --no-owner \
+            --file /tmp/production.dump
+          sha256sum /tmp/production.dump | tee /tmp/production.dump.sha256
+          ls -l /tmp/production.dump
+
+          # Fresh isolated restore target. Roles/auth.uid() are cluster/DB
+          # helpers that pg_dump of the public schema does not carry.
+          psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
+            -c "DROP SCHEMA IF EXISTS public CASCADE;"
+          psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
+            -f backend/scripts/test_db_bootstrap.sql
+          pg_restore --no-owner --dbname "$RESTORE_DSN" /tmp/production.dump
+          psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
+            -c "GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;"
+
+          python backend/scripts/compare_database_snapshots.py \
+            --source-db-url "$SUPABASE_DB_URL" \
+            --target-db-url "$RESTORE_DSN"
+
+      - name: Rehearse migrations 013 and 014 on the restored copy
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          for f in 013_record_session_index.sql 014_database_boundary_rules.sql; do
+            echo "Rehearsing $f on restored copy"
+            psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
+              -f "backend/migrations/$f"
+          done
+          SUPABASE_DB_URL="$RESTORE_DSN" \
+            python backend/scripts/check_schema_readiness.py --require-013 --require-014
+          SUPABASE_DB_URL="$RESTORE_DSN" \
+            python backend/scripts/verify_rls_policies.py --require-014
+          SUPABASE_DB_URL="$RESTORE_DSN" \
+            python backend/scripts/production_migration_preflight.py --fail-on-blockers
+
+      - name: Apply migrations 013 and 014 to production
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          for f in 013_record_session_index.sql 014_database_boundary_rules.sql; do
+            echo "Applying $f to production"
+            psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 \
+              -f "backend/migrations/$f"
+          done
+
+      - name: Verify production schema, RLS and readiness
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/check_schema_readiness.py --require-013 --require-014
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/verify_rls_policies.py --require-014
+          python - <<'PY'
+          import json, sys, urllib.request
+          with urllib.request.urlopen(
+              "https://nobunk-v2.onrender.com/api/ready", timeout=30
+          ) as resp:
+              body = json.load(resp)
+          print(json.dumps(body, indent=2))
+          caps = body.get("capabilities", {})
+          if body.get("status") != "ready" or not all(caps.values()):
+              print("READINESS FAILED: expected ready with all capabilities")
+              sys.exit(1)
+          PY
+
+      - name: Remove the temporary dump
+        if: always()
+        run: rm -f /tmp/production.dump /tmp/production.dump.sha256
