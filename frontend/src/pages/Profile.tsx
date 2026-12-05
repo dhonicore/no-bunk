@@ -91,14 +91,15 @@ export function Profile() {
       </h2>
       <div className="nb-card-static nb-divide overflow-hidden mb-5">
         {/* Sound & haptics — opt-in, per-device, visual feedback always stays.
-            Vibration fires only alongside the tick, on successful saves. */}
+            The tick acknowledges the tap immediately; it is not a success
+            signal, so a slow or failed save never delays it. */}
         <div className="flex items-center justify-between gap-4 px-4 py-3">
           <div className="min-w-0">
             <div className="text-[13px] font-medium text-ink">
               Sound &amp; haptics
             </div>
             <div className="text-[12px] text-ink-faint mt-0.5">
-              Tick and vibration on save
+              Tick and vibration on tap
             </div>
           </div>
           <button

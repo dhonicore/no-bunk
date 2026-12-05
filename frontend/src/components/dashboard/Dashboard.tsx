@@ -12,7 +12,7 @@ import {
 } from "../../lib/api";
 import { cn, useTodayISO } from "../../lib/utils";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
-import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../../lib/sound";
+import { useTapFeedback, useActionGate } from "../../lib/interaction";
 import { useCachedQuery, invalidateCache } from "../../lib/useCachedQuery";
 import { formatPct, useAnimatedNumber } from "../../lib/useAnimatedNumber";
 import { Header } from "./Header";
@@ -145,7 +145,13 @@ export function Dashboard() {
   // dashboard refetch, which is the real end of the optimistic phase.
   const targetWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingTargetRef = useRef<number | null>(null);
-  const [soundOn] = useSoundEnabled();
+  const acknowledge = useTapFeedback();
+  const {
+    begin: beginAction,
+    isCurrent: isActionCurrent,
+    end: endAction,
+    resetEpoch: resetActionEpoch,
+  } = useActionGate();
 
   // Only block on the combined payload. Semester breakdown loads progressively
   // (it arrives in the same response, but rendering stays staged as before).
@@ -233,9 +239,12 @@ export function Dashboard() {
       prevTodayDateRef.current !== todayDate
     ) {
       setLocalRecords({});
+      setRecordingIds({});
+      setUndoIds({});
+      resetActionEpoch();
     }
     prevTodayDateRef.current = todayDate;
-  }, [todayDate]);
+  }, [todayDate, resetActionEpoch]);
 
   // NOTE: arrivals deliberately do NOT clear local optimism. The local
   // value always equals the latest tap and server data only lags it, so
@@ -292,7 +301,9 @@ export function Dashboard() {
         return;
       }
       const previousTarget = user?.attendance_target ?? effectiveTarget;
-      if (soundOn) primeAudio();
+      // Acknowledge the tap now; the PATCH/refetch only reconciles the
+      // forecast. A failure is shown explicitly below.
+      acknowledge("neutral");
       // Every state write below that happens after an `await` is gated on
       // this id: a late-arriving older response must never clobber the
       // state belonging to a newer click.
@@ -322,10 +333,6 @@ export function Dashboard() {
         await patchUser({ attendance_target: target });
         if (targetReqIdRef.current === reqId) {
           setAttendanceTarget(target);
-          if (soundOn) {
-            playConfirm();
-            vibrateTick();
-          }
           // Invalidate all caches that depend on attendance_target
           invalidateCache("home");
           invalidateCache("user-profile");
@@ -352,61 +359,61 @@ export function Dashboard() {
         }
       }
     },
-    [dash, user?.attendance_target, effectiveTarget, soundOn, setAttendanceTarget, homeQuery, targetError],
+    [dash, user?.attendance_target, effectiveTarget, acknowledge, setAttendanceTarget, homeQuery, targetError],
   );
 
   const handleRecord = useCallback(
     async (subjectId: string, status: "present" | "absent") => {
       if (!today) return;
-      // Guard against a same-tick double tap before the disabled state has
-      // rendered: one subject can only have one write in flight.
-      if (recordingIds[subjectId] === true) return;
-      if (soundOn) primeAudio();
-      // Acknowledge immediately: the card flips to the tapped state with
-      // a "Saving…" marker. Confirmation (checkmark) only appears after
-      // the POST succeeds; failure reverts to server state with an error.
-      // The tapped card's buttons stay disabled while its request is in
-      // flight, so duplicate submissions are impossible from the UI.
+      // Synchronous gate: a same-tick double tap cannot start a second
+      // write before React renders the disabled state.
+      const token = beginAction(`${today.date}:${subjectId}`);
+      if (!token) return;
+      // Acknowledge the tap in the same interaction cycle. This is not a
+      // success signal: the card flips optimistically and stays marked
+      // "Saving…" until the server confirms.
+      acknowledge(status);
       setLocalRecords((prev) => ({ ...prev, [subjectId]: status }));
       setRecordingIds((prev) => ({ ...prev, [subjectId]: true }));
       setRecordError(null);
 
       try {
         await recordAttendance(subjectId, today.date, status);
-        if (soundOn) {
-          playConfirm();
-          vibrateTick();
-        }
         // Every view that derives from attendance is now stale: refresh the
         // combined home payload, not the old fan-out.
         invalidateCache("home");
         invalidateCache("user-profile");
-        void homeQuery.refetch();
+        if (isActionCurrent(token)) void homeQuery.refetch();
       } catch (err) {
         console.error("Failed to record attendance:", err);
-        setLocalRecords((prev) => {
-          const next = { ...prev };
-          delete next[subjectId];
-          return next;
-        });
-        setRecordError(attendanceErrorMessage(err, "save"));
-        // Resync: the server may hold a record this failed tap didn't
-        // create (e.g. an earlier success whose refetch never landed).
-        homeQuery.refetch();
+        if (isActionCurrent(token)) {
+          setLocalRecords((prev) => {
+            const next = { ...prev };
+            delete next[subjectId];
+            return next;
+          });
+          setRecordError(attendanceErrorMessage(err, "save"));
+          // Resync: the server may hold a record this failed tap didn't
+          // create (e.g. an earlier success whose refetch never landed).
+          homeQuery.refetch();
+        }
       } finally {
-        setRecordingIds((prev) => {
-          const next = { ...prev };
-          delete next[subjectId];
-          return next;
-        });
+        if (isActionCurrent(token)) {
+          setRecordingIds((prev) => {
+            const next = { ...prev };
+            delete next[subjectId];
+            return next;
+          });
+        }
+        endAction(token);
       }
     },
-    [today, soundOn, homeQuery, recordingIds],
+    [today, acknowledge, beginAction, isActionCurrent, endAction, homeQuery],
   );
 
   const handleUndo = useCallback(
     async (subjectId: string) => {
-      if (!today || recordingIds[subjectId] === true) return;
+      if (!today) return;
       // Effective status = the latest local tap if one exists (a just-tapped
       // mark may not be on the server yet), otherwise the server's value.
       // A failed DELETE leaves either untouched, so reverting is just
@@ -415,7 +422,9 @@ export function Dashboard() {
         ? localRecords[subjectId]
         : (today.classes.find((c) => c.subject_id === subjectId)?.recorded_status ?? null);
       if (!prevStatus) return;
-      if (soundOn) primeAudio();
+      const token = beginAction(`${today.date}:${subjectId}`);
+      if (!token) return;
+      acknowledge("neutral");
       // Optimistic unmark: null-valued key (see hasOwn merge above).
       setLocalRecords((prev) => ({ ...prev, [subjectId]: null }));
       setUndoIds((prev) => ({ ...prev, [subjectId]: true }));
@@ -424,36 +433,37 @@ export function Dashboard() {
 
       try {
         await deleteAttendance(subjectId, today.date);
-        if (soundOn) {
-          playConfirm();
-          vibrateTick();
-        }
         invalidateCache("home");
         invalidateCache("user-profile");
-        void homeQuery.refetch();
+        if (isActionCurrent(token)) void homeQuery.refetch();
       } catch (err) {
         console.error("Failed to undo attendance:", err);
-        setLocalRecords((prev) => {
-          const next = { ...prev };
-          delete next[subjectId];
-          return next;
-        });
-        setRecordError(attendanceErrorMessage(err, "undo"));
-        homeQuery.refetch();
+        if (isActionCurrent(token)) {
+          setLocalRecords((prev) => {
+            const next = { ...prev };
+            delete next[subjectId];
+            return next;
+          });
+          setRecordError(attendanceErrorMessage(err, "undo"));
+          homeQuery.refetch();
+        }
       } finally {
-        setUndoIds((prev) => {
-          const next = { ...prev };
-          delete next[subjectId];
-          return next;
-        });
-        setRecordingIds((prev) => {
-          const next = { ...prev };
-          delete next[subjectId];
-          return next;
-        });
+        if (isActionCurrent(token)) {
+          setUndoIds((prev) => {
+            const next = { ...prev };
+            delete next[subjectId];
+            return next;
+          });
+          setRecordingIds((prev) => {
+            const next = { ...prev };
+            delete next[subjectId];
+            return next;
+          });
+        }
+        endAction(token);
       }
     },
-    [today, recordingIds, soundOn, localRecords, homeQuery],
+    [today, acknowledge, beginAction, isActionCurrent, endAction, localRecords, homeQuery],
   );
 
   if (loading && !dash) {

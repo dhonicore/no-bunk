@@ -13,7 +13,7 @@ import {
   patchUser,
   ApiError,
 } from '../lib/api';
-import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from '../lib/sound';
+import { useSoundEnabled, playTap, primeAudio, vibrateTap } from '../lib/sound';
 import { invalidateCache } from '../lib/useCachedQuery';
 
 // NB: vi.clearAllMocks() does not reset mockReturnValue overrides, so the
@@ -37,9 +37,9 @@ vi.mock('../lib/api', async () => {
 
 vi.mock('../lib/sound', () => ({
   useSoundEnabled: vi.fn(() => [false, vi.fn()]),
-  playConfirm: vi.fn(),
+  playTap: vi.fn(),
   primeAudio: vi.fn(),
-  vibrateTick: vi.fn(),
+  vibrateTap: vi.fn(),
 }));
 
 vi.mock('../lib/supabase', () => ({
@@ -276,8 +276,8 @@ describe('interaction feedback', () => {
       ),
     );
     // Failed saves stay silent and leave the unrecorded state untouched.
-    expect(vi.mocked(playConfirm)).not.toHaveBeenCalled();
-    expect(vi.mocked(vibrateTick)).not.toHaveBeenCalled();
+    expect(vi.mocked(playTap)).not.toHaveBeenCalled();
+    expect(vi.mocked(vibrateTap)).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Present' })).toBeInTheDocument();
   });
 
@@ -345,8 +345,8 @@ describe('interaction feedback', () => {
     expect(screen.getByRole('button', { name: 'Present' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Absent' })).toBeInTheDocument();
     expect(screen.queryByText('Present today')).not.toBeInTheDocument();
-    expect(vi.mocked(playConfirm)).not.toHaveBeenCalled();
-    expect(vi.mocked(vibrateTick)).not.toHaveBeenCalled();
+    expect(vi.mocked(playTap)).not.toHaveBeenCalled();
+    expect(vi.mocked(vibrateTap)).not.toHaveBeenCalled();
   });
 
   it('target change shows updating state until the fresh forecast lands', async () => {
@@ -534,23 +534,66 @@ describe('interaction feedback', () => {
     expect(container.querySelector('.lucide-check')).not.toBeNull();
   });
 
-  it('plays a confirmation sound on save when enabled', async () => {
+  it('acknowledges the tap immediately, before the save resolves', async () => {
     vi.mocked(useSoundEnabled).mockReturnValue([true, vi.fn()]);
-    mockTodayFlipToPresent();
+    let resolvePost!: () => void;
+    vi.mocked(recordAttendance).mockImplementation(
+      () => new Promise<void>((resolve) => { resolvePost = resolve; }),
+    );
     renderWithAuth(<Dashboard />);
 
     await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Present' }));
 
-    // Primed synchronously in the gesture so the tick is audible later.
+    // Same interaction cycle: primed, ticked and vibrated before the
+    // network promise settles.
     expect(vi.mocked(primeAudio)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(playTap)).toHaveBeenCalledWith('present');
+    expect(vi.mocked(vibrateTap)).toHaveBeenCalledWith('present');
+    expect(screen.getByText('Saving…')).toBeInTheDocument();
+
+    resolvePost();
     await waitFor(() =>
       expect(
         screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
       ).toBeInTheDocument(),
     );
-    expect(vi.mocked(playConfirm)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(vibrateTick)).toHaveBeenCalledTimes(1);
+    // Confirmation must not replay the tap feedback.
+    expect(vi.mocked(playTap)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(vibrateTap)).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a same-tick double tap before the disabled state renders', async () => {
+    let resolvePost!: () => void;
+    vi.mocked(recordAttendance).mockImplementation(
+      () => new Promise<void>((resolve) => { resolvePost = resolve; }),
+    );
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    const present = screen.getByRole('button', { name: 'Present' });
+    fireEvent.click(present);
+    fireEvent.click(present);
+
+    expect(vi.mocked(recordAttendance)).toHaveBeenCalledTimes(1);
+    resolvePost();
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
+      ).toBeInTheDocument(),
+    );
+  });
+
+  it('uses a distinct restrained tone for absent', async () => {
+    vi.mocked(useSoundEnabled).mockReturnValue([true, vi.fn()]);
+    mockTodayFlipToPresent();
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Absent' }));
+
+    expect(vi.mocked(playTap)).toHaveBeenCalledWith('absent');
+    expect(vi.mocked(vibrateTap)).toHaveBeenCalledWith('absent');
   });
 
   it('stays silent when sound is off', async () => {
@@ -565,19 +608,44 @@ describe('interaction feedback', () => {
         screen.getByRole('button', { name: 'Undo present marking for DDCO' }),
       ).toBeInTheDocument(),
     );
-    expect(vi.mocked(playConfirm)).not.toHaveBeenCalled();
+    expect(vi.mocked(playTap)).not.toHaveBeenCalled();
     expect(vi.mocked(primeAudio)).not.toHaveBeenCalled();
-    expect(vi.mocked(vibrateTick)).not.toHaveBeenCalled();
+    expect(vi.mocked(vibrateTap)).not.toHaveBeenCalled();
   });
 
-  it('plays a confirmation sound when the target save succeeds and sound is on', async () => {
+  it('acknowledges a target change immediately', async () => {
     vi.mocked(useSoundEnabled).mockReturnValue([true, vi.fn()]);
+    let resolvePatch!: (v: void) => void;
+    vi.mocked(patchUser).mockImplementation(
+      () => new Promise<void>((resolve) => { resolvePatch = resolve; }),
+    );
+    let homeCalls = 0;
+    vi.mocked(fetchHome).mockImplementation(async () => {
+      homeCalls += 1;
+      return {
+        dashboard: homeCalls === 1
+          ? DASH_FIXTURE
+          : { ...DASH_FIXTURE, target: 75, planningTarget: 75 },
+        today: TODAY_FIXTURE,
+        semester: SEMESTER_FIXTURE,
+        upcoming: { days: [] },
+        pending_yesterday: false,
+        yesterday_unmarked_count: 0,
+        yesterday_date: '2026-09-20',
+      } as never;
+    });
     renderWithAuth(<Dashboard />);
 
     await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: '75%' }));
 
-    await waitFor(() => expect(vi.mocked(playConfirm)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(playTap)).toHaveBeenCalledWith('neutral');
+    expect(vi.mocked(vibrateTap)).toHaveBeenCalledWith('neutral');
+    resolvePatch();
+    await waitFor(() =>
+      expect(screen.queryAllByText('Updating forecast…')).toHaveLength(0),
+    );
+    expect(vi.mocked(playTap)).toHaveBeenCalledTimes(1);
   });
 
 });
@@ -805,7 +873,7 @@ describe('today undo marking', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('undo success plays confirmation feedback when enabled', async () => {
+  it('undo acknowledges the tap immediately when enabled', async () => {
     vi.mocked(useSoundEnabled).mockReturnValue([true, vi.fn()]);
     mockRecordedHome();
     renderWithAuth(<Dashboard />);
@@ -817,11 +885,12 @@ describe('today undo marking', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Undo present marking for DDCO' }));
 
-    await waitFor(() => expect(vi.mocked(playConfirm)).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(vibrateTick)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(playTap)).toHaveBeenCalledWith('neutral');
+    expect(vi.mocked(vibrateTap)).toHaveBeenCalledWith('neutral');
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Present' })).toBeInTheDocument(),
     );
+    expect(vi.mocked(playTap)).toHaveBeenCalledTimes(1);
   });
 
   it('totals refresh after an undo via dashboard refetch', async () => {

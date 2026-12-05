@@ -1,14 +1,15 @@
 import { useState } from "react";
 
 /**
- * Optional confirmation sound for attendance actions.
+ * Optional tap feedback for attendance actions.
  *
  * - Opt-in only: defaults to OFF, toggled from Profile.
  * - Per-device preference (localStorage), never synced to the backend.
- * - Sound is never the only confirmation: every action also has a
- *   visual state change (highlight, checkmark, error text).
- * - No audio assets, no library: a single soft tick synthesized with
- *   WebAudio on each successful save (one sound per user action).
+ * - Sound acknowledges the tap, not database persistence. It plays in the
+ *   same interaction cycle as the optimistic visual change, so a slow
+ *   network never delays it. Failure is communicated by the rollback and
+ *   error copy, never by withholding the tap tick.
+ * - No audio assets, no library: a short synthesized tick per tap.
  */
 
 const STORAGE_KEY = "nobunk:sound";
@@ -35,6 +36,7 @@ export function useSoundEnabled(): [boolean, (enabled: boolean) => void] {
 }
 
 let sharedCtx: AudioContext | null = null;
+let sharedCtor: typeof AudioContext | null = null;
 
 function getCtx(): AudioContext | null {
   try {
@@ -44,7 +46,18 @@ function getCtx(): AudioContext | null {
       (window as unknown as { webkitAudioContext?: typeof AudioContext })
         .webkitAudioContext;
     if (!Ctor) return null;
+    // Tests/HMR can swap the constructor. Recreate rather than silently
+    // reusing a context created by a different implementation.
+    if (sharedCtx && sharedCtor !== Ctor) {
+      try {
+        void sharedCtx.close();
+      } catch {
+        /* ignore */
+      }
+      sharedCtx = null;
+    }
     sharedCtx ??= new Ctor();
+    sharedCtor = Ctor;
     return sharedCtx;
   } catch {
     return null;
@@ -67,13 +80,38 @@ export function primeAudio(): void {
   }
 }
 
+export type TapTone = "present" | "absent" | "neutral";
+
+const TONE_FREQUENCY: Record<TapTone, number> = {
+  present: 720,
+  absent: 430,
+  neutral: 660,
+};
+
+const TONE_DURATION: Record<TapTone, number> = {
+  present: 0.07,
+  absent: 0.09,
+  neutral: 0.07,
+};
+
+const TONE_GAIN: Record<TapTone, number> = {
+  present: 0.1,
+  absent: 0.09,
+  neutral: 0.09,
+};
+
+const VIBRATION_PATTERN: Record<TapTone, number[]> = {
+  present: [10],
+  absent: [18],
+  neutral: [12],
+};
+
 /**
- * Restrained haptic tick on successful saves. Progressive enhancement:
- * no-ops where unsupported (notably iOS Safari), skipped under
- * prefers-reduced-motion, and always paired with visual confirmation.
- * Call only alongside playConfirm so the two never diverge.
+ * Restrained haptic tick on tap. Progressive enhancement: no-ops where
+ * unsupported (notably iOS Safari), skipped under prefers-reduced-motion,
+ * and always paired with the visual press/optimistic state.
  */
-export function vibrateTick(): void {
+export function vibrateTap(tone: TapTone = "neutral"): void {
   try {
     if (typeof window === "undefined" || typeof navigator === "undefined") return;
     if (
@@ -86,14 +124,19 @@ export function vibrateTick(): void {
       (navigator as Navigator & { vibrate?: (pattern: number[]) => boolean })
         .vibrate;
     if (typeof vibrate !== "function") return;
-    vibrate.call(navigator, [12]);
+    vibrate.call(navigator, VIBRATION_PATTERN[tone]);
   } catch {
     /* Haptics must never break the UI. */
   }
 }
 
-/** Soft 90ms tactile tick. Never throws; never plays without a saved action. */
-export function playConfirm(): void {
+/**
+ * Short tactile tick. Never throws. Call synchronously from the tap handler
+ * so it shares the user-activation window with the optimistic UI update.
+ * Present is slightly brighter, absent slightly lower and longer; both are
+ * deliberately restrained.
+ */
+export function playTap(tone: TapTone = "neutral"): void {
   try {
     const ctx = getCtx();
     if (!ctx) return;
@@ -102,18 +145,28 @@ export function playConfirm(): void {
     }
 
     const t = ctx.currentTime;
+    const duration = TONE_DURATION[tone];
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(660, t);
+    osc.frequency.setValueAtTime(TONE_FREQUENCY[tone], t);
     gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.exponentialRampToValueAtTime(0.12, t + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+    gain.gain.exponentialRampToValueAtTime(TONE_GAIN[tone], t + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(t);
-    osc.stop(t + 0.1);
+    osc.stop(t + duration + 0.01);
   } catch {
     /* Audio must never break the UI. */
   }
+}
+
+/** Backwards-compatible aliases for non-attendance callers/tests. */
+export function vibrateTick(): void {
+  vibrateTap("neutral");
+}
+
+export function playConfirm(): void {
+  playTap("neutral");
 }

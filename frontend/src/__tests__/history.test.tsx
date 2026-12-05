@@ -16,6 +16,14 @@ import {
   ApiError,
 } from '../lib/api';
 import { invalidateCache } from '../lib/useCachedQuery';
+import { useSoundEnabled, playTap, primeAudio, vibrateTap } from '../lib/sound';
+
+vi.mock('../lib/sound', () => ({
+  useSoundEnabled: vi.fn(() => [false, vi.fn()]),
+  playTap: vi.fn(),
+  primeAudio: vi.fn(),
+  vibrateTap: vi.fn(),
+}));
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api');
@@ -217,6 +225,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-09-20T12:00:00'));
   vi.clearAllMocks();
+  vi.mocked(useSoundEnabled).mockReturnValue([false, vi.fn()]);
   mockFetchMe();
   localStorage.clear();
   for (const key of [
@@ -326,6 +335,95 @@ describe('attendance history', () => {
     await waitFor(() =>
       expect(vi.mocked(fetchTodayForecast).mock.calls.length).toBeGreaterThan(1),
     );
+  });
+
+  it('acknowledges Present immediately, before the save resolves', async () => {
+    vi.mocked(useSoundEnabled).mockReturnValue([true, vi.fn()]);
+    let resolvePost!: () => void;
+    vi.mocked(recordAttendance).mockImplementation(
+      () => new Promise<void>((resolve) => { resolvePost = resolve; }),
+    );
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present DDCO' }));
+
+    expect(vi.mocked(primeAudio)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(playTap)).toHaveBeenCalledWith('present');
+    expect(vi.mocked(vibrateTap)).toHaveBeenCalledWith('present');
+    expect(screen.getByText('Saving…')).toBeInTheDocument();
+
+    resolvePost();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Present DDCO' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    );
+    expect(vi.mocked(playTap)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(vibrateTap)).toHaveBeenCalledTimes(1);
+  });
+
+  it('undo acknowledges the tap with the neutral tone', async () => {
+    vi.mocked(useSoundEnabled).mockReturnValue([true, vi.fn()]);
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DSA Lab')).toBeInTheDocument());
+    // DSA Lab is already present; tapping Present undoes it.
+    fireEvent.click(screen.getByRole('button', { name: 'Present DSA Lab' }));
+
+    expect(vi.mocked(playTap)).toHaveBeenCalledWith('neutral');
+    expect(vi.mocked(vibrateTap)).toHaveBeenCalledWith('neutral');
+  });
+
+  it('ignores a same-tick double tap before the disabled state renders', async () => {
+    let resolvePost!: () => void;
+    vi.mocked(recordAttendance).mockImplementation(
+      () => new Promise<void>((resolve) => { resolvePost = resolve; }),
+    );
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    const present = screen.getByRole('button', { name: 'Present DDCO' });
+    fireEvent.click(present);
+    fireEvent.click(present);
+
+    expect(vi.mocked(recordAttendance)).toHaveBeenCalledTimes(1);
+    resolvePost();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Present DDCO' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    );
+  });
+
+  it('ignores a failed response for a date the user already left', async () => {
+    let rejectPost!: (err: Error) => void;
+    vi.mocked(recordAttendance).mockImplementation(
+      () => new Promise<void>((_resolve, reject) => { rejectPost = reject; }),
+    );
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present DDCO' }));
+    await waitFor(() => expect(screen.getByText('Saving…')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /Saturday, Sep 19/ }));
+    await waitFor(() => expect(screen.getByText('Saturday, Sep 19')).toBeInTheDocument());
+
+    rejectPost(new Error('offline'));
+    await waitFor(() =>
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText('Unmarked')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Present DDCO' }),
+    ).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('placeholder to keep structure', async () => {
@@ -525,6 +623,24 @@ describe('attendance history', () => {
         'This record changed elsewhere. Refresh and try again.',
       ),
     );
+  });
+
+  it('shows an actionable message for a server error', async () => {
+    vi.mocked(recordAttendance).mockRejectedValueOnce(new ApiError(500));
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present DDCO' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Something went wrong on our end. Try again.',
+      ),
+    );
+    expect(
+      screen.getByRole('button', { name: 'Present DDCO' }),
+    ).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('tracks in-flight saves per subject', async () => {

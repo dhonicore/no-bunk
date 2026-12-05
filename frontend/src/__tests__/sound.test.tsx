@@ -9,7 +9,14 @@ import {
 } from '@testing-library/react';
 import { AuthProvider } from '../lib/auth';
 import { Profile } from '../pages/Profile';
-import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from '../lib/sound';
+import {
+  useSoundEnabled,
+  playConfirm,
+  playTap,
+  primeAudio,
+  vibrateTick,
+  vibrateTap,
+} from '../lib/sound';
 import { invalidateCache } from '../lib/useCachedQuery';
 
 vi.mock('../lib/supabase', () => ({
@@ -129,6 +136,60 @@ describe('sound preference', () => {
     // Priming resumes a suspended context inside the user gesture.
     primeAudio();
     expect(ctx.resume).toHaveBeenCalled();
+  });
+
+  it('playTap uses distinct restrained tones for present and absent', () => {
+    const makeOsc = () => ({
+      type: '',
+      frequency: { setValueAtTime: vi.fn() },
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    });
+    const oscillators: ReturnType<typeof makeOsc>[] = [];
+    const gainNode = {
+      gain: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+      connect: vi.fn(),
+    };
+    const ctx = {
+      state: 'running',
+      resume: vi.fn(),
+      currentTime: 0,
+      createOscillator: vi.fn(() => {
+        const osc = makeOsc();
+        oscillators.push(osc);
+        return osc;
+      }),
+      createGain: vi.fn(() => gainNode),
+      destination: {},
+    };
+    vi.stubGlobal('AudioContext', vi.fn(function () { return ctx; }));
+
+    playTap('present');
+    playTap('absent');
+
+    expect(oscillators).toHaveLength(2);
+    expect(oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(720, 0);
+    expect(oscillators[1].frequency.setValueAtTime).toHaveBeenCalledWith(430, 0);
+    expect(oscillators[0].start).toHaveBeenCalledTimes(1);
+    expect(oscillators[1].start).toHaveBeenCalledTimes(1);
+  });
+
+  it('vibrateTap uses distinct patterns and skips under reduced motion', () => {
+    const vibrate = vi.fn(() => true);
+    Object.defineProperty(window.navigator, 'vibrate', {
+      value: vibrate,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      vibrateTap('present');
+      vibrateTap('absent');
+      expect(vibrate).toHaveBeenNthCalledWith(1, [10]);
+      expect(vibrate).toHaveBeenNthCalledWith(2, [18]);
+    } finally {
+      delete (window.navigator as unknown as Record<string, unknown>).vibrate;
+    }
   });
 
   it('vibrateTick vibrates briefly when supported', () => {

@@ -10,7 +10,7 @@ import {
   attendanceErrorMessage,
 } from "../lib/api";
 import { useCachedQuery, invalidateCache, invalidateCacheStartingWith } from "../lib/useCachedQuery";
-import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../lib/sound";
+import { useTapFeedback, useActionGate } from "../lib/interaction";
 import { cn, formatTime } from "../lib/utils";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import {
@@ -280,7 +280,13 @@ function HistoryGroups({
 export function History() {
   useDocumentTitle("History");
   const [params, setParams] = useSearchParams();
-  const [soundOn] = useSoundEnabled();
+  const acknowledge = useTapFeedback();
+  const {
+    begin: beginAction,
+    isCurrent: isActionCurrent,
+    end: endAction,
+    resetEpoch: resetActionEpoch,
+  } = useActionGate();
 
   const todayISO = useTodayISO();
   const yesterdayISO = addDaysISO(todayISO, -1);
@@ -388,7 +394,10 @@ export function History() {
     setLocal({});
     setSavingIds({});
     setSaveError(null);
-  }, [selected]);
+    // A response for the previous date must never mutate the new date's
+    // optimism or saving indicators.
+    resetActionEpoch();
+  }, [selected, resetActionEpoch]);
 
   // NOTE: arrivals deliberately do NOT clear local optimism. The local
   // value always equals the latest tap, and server data only ever lags
@@ -413,13 +422,18 @@ export function History() {
       // One control per shared record, so a grouped multi-session row can
       // never delete one session's attendance but keep another's: there
       // is only ever a single record to remove.
-      if (savingIds[subjectId] === true) return;
       // Defense in depth: the row disables this action, but a stale render
       // must never send a write the backend will reject as baseline-covered.
       if (!baselineReady) return;
       if (isCovered(editWindows[subjectId], selected)) return;
-      if (soundOn) primeAudio();
+      // Synchronous gate: duplicate taps and stale-date responses are
+      // rejected before React has re-rendered the disabled state.
+      const token = beginAction(`${selected}:${subjectId}`);
+      if (!token) return;
       const undoing = effectiveStatus(subjectId) === status;
+      // Acknowledge the tap now, not after the network round-trip. Undo is
+      // neutral; Present/Absent keep their distinct restrained tones.
+      acknowledge(undoing ? "neutral" : status);
       setLocal((prev) => ({ ...prev, [subjectId]: undoing ? null : status }));
       setSavingIds((prev) => ({ ...prev, [subjectId]: true }));
       setSaveError(null);
@@ -429,37 +443,38 @@ export function History() {
         } else {
           await recordAttendance(subjectId, selected, status);
         }
-        if (soundOn) {
-          playConfirm();
-          vibrateTick();
-        }
         invalidateCacheStartingWith("home");
         invalidateCacheStartingWith("dashboard");
         invalidateCacheStartingWith("today-forecast");
         invalidateCacheStartingWith("semester-forecast");
         invalidateCacheStartingWith("upcoming-forecast");
         invalidateCache(`history-day:${selected}`);
-        dayQuery.refetch();
+        if (isActionCurrent(token)) dayQuery.refetch();
       } catch (err) {
         // The server still holds the pre-tap state (the failed write
         // changed nothing), so dropping the local entry restores the
         // last confirmed status — for undo and mark alike.
-        setLocal((prev) => {
-          const next = { ...prev };
-          delete next[subjectId];
-          return next;
-        });
-        setSaveError(attendanceErrorMessage(err, undoing ? "undo" : "save"));
-        dayQuery.refetch();
+        if (isActionCurrent(token)) {
+          setLocal((prev) => {
+            const next = { ...prev };
+            delete next[subjectId];
+            return next;
+          });
+          setSaveError(attendanceErrorMessage(err, undoing ? "undo" : "save"));
+          dayQuery.refetch();
+        }
       } finally {
-        setSavingIds((prev) => {
-          const next = { ...prev };
-          delete next[subjectId];
-          return next;
-        });
+        if (isActionCurrent(token)) {
+          setSavingIds((prev) => {
+            const next = { ...prev };
+            delete next[subjectId];
+            return next;
+          });
+        }
+        endAction(token);
       }
     },
-    [selected, soundOn, dayQuery, savingIds, effectiveStatus, baselineReady, editWindows],
+    [selected, acknowledge, beginAction, isActionCurrent, endAction, dayQuery, effectiveStatus, baselineReady, editWindows],
   );
 
   const selectedRef = useRef<HTMLButtonElement | null>(null);
