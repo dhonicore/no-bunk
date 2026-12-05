@@ -82,7 +82,12 @@ SET LOCAL statement_timeout = '60s';
 --   overrides=7, events=6, holidays=17, phases=6.
 
 -- ── 1. Review queue first (child of baselines/users) ──
-DELETE FROM public.baseline_as_of_review;
+-- 008 is optional in production: skip when the table was never created.
+DO $$ BEGIN
+    IF to_regclass('public.baseline_as_of_review') IS NOT NULL THEN
+        DELETE FROM public.baseline_as_of_review;
+    END IF;
+END $$;
 
 -- ── 2. Attendance records (child of users + subjects) ──
 DELETE FROM public.attendance_records;
@@ -116,11 +121,15 @@ BEGIN
     SELECT count(*) INTO v_users FROM public.users;
     SELECT count(*) INTO v_baselines FROM public.attendance_baselines;
     SELECT count(*) INTO v_records FROM public.attendance_records;
-    SELECT count(*) INTO v_review FROM public.baseline_as_of_review;
+    IF to_regclass('public.baseline_as_of_review') IS NOT NULL THEN
+        SELECT count(*) INTO v_review FROM public.baseline_as_of_review;
+    ELSE
+        v_review := 0;
+    END IF;
 
     IF v_users <> 0 OR v_baselines <> 0 OR v_records <> 0 THEN
         RAISE EXCEPTION 'user reset verification failed: users=%, baselines=%, records=% (expected all 0)',
-            v_users, v_baselines, v_review;
+            v_users, v_baselines, v_records;
     END IF;
 
     -- Orphan checks (should be 0; FKs with CASCADE normally prevent these).
