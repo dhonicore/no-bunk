@@ -678,10 +678,16 @@ def test_inherited_role_execute_and_schema_grants_are_detected():
 
 def _clean_final_dimensions():
     """Catalog state produced by applying 008+009+010+011+012."""
-    columns = [{
-        "table_name": "attendance_records", "column_name": "session_count",
-        "data_type": "integer", "is_nullable": "NO", "column_default": "1",
-    }]
+    columns = [
+        {
+            "table_name": "attendance_records", "column_name": "session_count",
+            "data_type": "integer", "is_nullable": "NO", "column_default": "1",
+        },
+        {
+            "table_name": "attendance_records", "column_name": "session_index",
+            "data_type": "integer", "is_nullable": "NO", "column_default": "0",
+        },
+    ]
     constraints = [{
         "table_name": "attendance_records",
         "name": "attendance_records_session_count_bounds",
@@ -717,6 +723,20 @@ def _clean_with_final_state():
 
 def test_clean_final_state_passes():
     assert _clean_with_final_state() == []
+
+
+def test_missing_session_index_warns_without_failing():
+    policies, grants, rls = _clean_state()
+    columns, constraints, functions, triggers, roles = _clean_final_dimensions()
+    columns = [c for c in columns if c["column_name"] != "session_index"]
+    problems = verify_state(
+        policies, grants, rls, functions=functions, columns=columns,
+        constraints=constraints, triggers=triggers, role_attributes=roles, require_final_state=True,
+    )
+    warnings = [p for p in problems if p.startswith("WARNING:")]
+    failures = [p for p in problems if not p.startswith("WARNING:")]
+    assert failures == []
+    assert any("session_index is missing" in p for p in warnings)
 
 
 def test_missing_session_count_column_fails():

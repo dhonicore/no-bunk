@@ -530,6 +530,24 @@ def verify_state(
             if not str(column.get("column_default") or "").strip():
                 problems.append(f"{wanted[0]}.{wanted[1]}: column must have DEFAULT 1")
 
+    # 13b. Migration 013 slot column. Aggregate attendance remains
+    # compatible without it (the API falls back to the legacy key), but
+    # per-slot records are disabled. Surface the drift as a warning so a
+    # green CI run cannot imply 013 is applied.
+    if columns is not None:
+        slot_column = next(
+            (c for c in columns
+             if c.get("table_name") == "attendance_records"
+             and c.get("column_name") == "session_index"),
+            None,
+        )
+        if slot_column is None:
+            problems.append(
+                "WARNING: attendance_records.session_index is missing "
+                "(013 not applied); per-slot attendance is disabled while "
+                "aggregate attendance remains compatible"
+            )
+
     if constraints is not None:
         wanted = REQUIRED_CONSTRAINT
         constraint = next(
