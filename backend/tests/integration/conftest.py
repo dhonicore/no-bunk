@@ -124,6 +124,53 @@ def seed_base(db):
             """,
             (SEMESTER_ID, SEMESTER_ID),
         )
+        cur.execute(
+            """
+            INSERT INTO holidays (semester_id, date, name)
+            VALUES (%s, '2026-11-23', 'Integration holiday')
+            ON CONFLICT (semester_id, date) DO NOTHING
+            """,
+            (SEMESTER_ID,),
+        )
+        # Schedule-resolution fixtures used by the engine/trigger agreement
+        # test. Seeded before the first API call so the 60 s semester cache
+        # sees them.
+        cur.execute(
+            """
+            INSERT INTO timetable_overrides
+                (semester_id, override_date, override_type, target_day_of_week, notes)
+            SELECT %s, '2026-11-28', 'replace_day', 0, 'integration replace'
+            WHERE NOT EXISTS (
+                SELECT 1 FROM timetable_overrides
+                WHERE semester_id = %s AND override_date = '2026-11-28'
+            )
+            """,
+            (SEMESTER_ID, SEMESTER_ID),
+        )
+        cur.execute(
+            """
+            INSERT INTO timetable_overrides
+                (semester_id, override_date, override_type, subject_id, notes)
+            SELECT %s, '2026-11-16', 'cancel_subject', %s, 'integration cancel'
+            WHERE NOT EXISTS (
+                SELECT 1 FROM timetable_overrides
+                WHERE semester_id = %s AND override_date = '2026-11-16'
+            )
+            """,
+            (SEMESTER_ID, MATH_ID, SEMESTER_ID),
+        )
+        cur.execute(
+            """
+            INSERT INTO events (semester_id, title, date, category, notes)
+            SELECT %s, 'Integration IAT', '2026-11-17', 'iat',
+                   'End date: 2026-11-18'
+            WHERE NOT EXISTS (
+                SELECT 1 FROM events
+                WHERE semester_id = %s AND title = 'Integration IAT'
+            )
+            """,
+            (SEMESTER_ID, SEMESTER_ID),
+        )
 
 
 @pytest.fixture

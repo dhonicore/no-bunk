@@ -24,9 +24,14 @@ class _Table:
         self._db = db
         self._name = name
         self._column = None
+        self._filters = {}
 
     def select(self, column):
         self._column = column
+        return self
+
+    def eq(self, key, value):
+        self._filters[key] = value
         return self
 
     def limit(self, *args):
@@ -39,13 +44,19 @@ class _Table:
             raise _APIError(
                 f"column {self._name}.{self._column} does not exist", code="42703"
             )
+        if self._name == "schema_capabilities":
+            capability = self._filters.get("capability")
+            if capability in self._db.capabilities:
+                return SimpleNamespace(data=[{"capability": capability}])
+            return SimpleNamespace(data=[])
         return SimpleNamespace(data=[])
 
 
 class _DB:
-    def __init__(self, columns, down=False):
+    def __init__(self, columns, down=False, capabilities=None):
         self.columns = set(columns)
         self.down = down
+        self.capabilities = set(capabilities or ())
 
     def table(self, name):
         return _Table(self, name)
@@ -55,6 +66,7 @@ BASE_COLUMNS = {
     ("users", "semester_id"),
     ("attendance_baselines", "as_of_date"),
     ("attendance_records", "session_count"),
+    ("schema_capabilities", "capability"),
 }
 
 
@@ -70,25 +82,39 @@ def _client(monkeypatch, db):
     return TestClient(app)
 
 
-def test_ready_when_013_present(monkeypatch):
-    db = _DB(BASE_COLUMNS | {("attendance_records", "session_index")})
+def test_ready_when_013_and_014_present(monkeypatch):
+    db = _DB(
+        BASE_COLUMNS | {("attendance_records", "session_index")},
+        capabilities={"database_boundary_rules"},
+    )
     resp = _client(monkeypatch, db).get("/api/ready")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["status"] == "ready"
-    assert body["schema_version"] == 13
+    assert body["schema_version"] == 14
     assert body["capabilities"]["per_slot_attendance"] is True
+    assert body["capabilities"]["database_boundary_rules"] is True
 
 
-def test_degraded_but_ready_before_013(monkeypatch):
-    db = _DB(BASE_COLUMNS)
+def test_degraded_before_013(monkeypatch):
+    db = _DB(BASE_COLUMNS, capabilities={"database_boundary_rules"})
     resp = _client(monkeypatch, db).get("/api/ready")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["status"] == "degraded"
-    assert body["schema_version"] == 12
     assert body["capabilities"]["aggregate_attendance"] is True
     assert body["capabilities"]["per_slot_attendance"] is False
+
+
+def test_degraded_before_014(monkeypatch):
+    db = _DB(BASE_COLUMNS | {("attendance_records", "session_index")})
+    resp = _client(monkeypatch, db).get("/api/ready")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "degraded"
+    assert body["schema_version"] == 13
+    assert body["capabilities"]["per_slot_attendance"] is True
+    assert body["capabilities"]["database_boundary_rules"] is False
 
 
 def test_not_ready_when_required_column_missing(monkeypatch):

@@ -131,6 +131,36 @@ pre-013 build:
    This fails if per-slot duplicates exist — which is the correct fail-closed
    behaviour. Restore from the verified backup instead of deleting rows.
 
+## Migration 014 — database-boundary rules (independent of 013)
+
+`014_database_boundary_rules.sql` can be applied **before or after** 013. It
+adds triggers/constraints that enforce the FastAPI write rules for direct
+PostgREST clients:
+
+- attendance date must be a real scheduled session (holiday/blackout/override/
+  lab-batch aware), not covered by the subject baseline;
+- aggregate `session_count` must match the schedule; slot rows cover one
+  session; `cancelled` is server-managed;
+- baseline cutoff cannot be in the future, cannot exceed scheduled sessions,
+  and cannot cover existing records;
+- `users.attendance_target` is restricted to 75/80/85; cohort changes must
+  exist in the timetable; `onboarded` requires a baseline;
+- clients cannot DELETE baselines.
+
+It is pre-013 compatible (the trigger reads `session_index` from the row JSON
+and treats a missing column as the aggregate path), so it can close the
+direct-PostgREST bypass while 013 is still pending. Apply it after a verified
+backup and run:
+
+```bash
+SUPABASE_DB_URL=... python backend/scripts/check_schema_readiness.py --require-014
+SUPABASE_DB_URL=... python backend/scripts/verify_rls_policies.py --require-014
+```
+
+`/api/ready` reports `database_boundary_rules: false` and `degraded` until 014
+is applied. The API remains functional (application validation still runs),
+but direct PostgREST writes are not fully constrained.
+
 ## Production blocker (recorded, not resolved)
 
 - No `SUPABASE_DB_URL`, service-role key or dashboard session is available in

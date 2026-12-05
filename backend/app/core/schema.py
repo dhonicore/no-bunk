@@ -61,6 +61,12 @@ def _missing_column(exc: BaseException) -> bool:
     return code == "42703" or "column" in text and "does not exist" in text
 
 
+def _missing_relation(exc: BaseException) -> bool:
+    code = str(getattr(exc, "code", "") or "")
+    text = f"{getattr(exc, 'message', '')} {exc}".lower()
+    return code in ("42P01", "PGRST205") or "relation" in text and "does not exist" in text
+
+
 def _probe_column(db, table: str, column: str) -> bool:
     """True when ``table.column`` is selectable; False when it is missing.
 
@@ -75,7 +81,36 @@ def _probe_column(db, table: str, column: str) -> bool:
         )
         return True
     except DependencyIncompatible as exc:
-        if exc.cause is not None and _missing_column(exc.cause):
+        if exc.cause is not None and (
+            _missing_column(exc.cause) or _missing_relation(exc.cause)
+        ):
+            return False
+        raise
+    except DependencyError:
+        raise
+
+
+def _probe_capability(db, capability: str) -> bool:
+    """True when 014's capability registry contains ``capability``.
+
+    A missing table/column is the pre-014 state, not a dependency failure.
+    """
+    try:
+        result = db_ops.read(
+            f"probe capability {capability}",
+            lambda: (
+                db.table("schema_capabilities")
+                .select("capability")
+                .eq("capability", capability)
+                .limit(1)
+                .execute()
+            ),
+        )
+        return bool(result.data)
+    except DependencyIncompatible as exc:
+        if exc.cause is not None and (
+            _missing_column(exc.cause) or _missing_relation(exc.cause)
+        ):
             return False
         raise
     except DependencyError:
@@ -95,18 +130,23 @@ def probe_schema(db) -> SchemaStatus:
             missing.append(label)
 
     slot = False
+    boundary = False
     if not missing:
         slot = _probe_column(db, "attendance_records", "session_index")
+        boundary = _probe_capability(db, "database_boundary_rules")
 
     ready = not missing
     return SchemaStatus(
         ready=ready,
-        degraded=ready and not slot,
-        schema_version=OPTIONAL_SCHEMA_VERSION if slot else REQUIRED_SCHEMA_VERSION,
+        degraded=ready and (not slot or not boundary),
+        schema_version=(
+            14 if boundary else (OPTIONAL_SCHEMA_VERSION if slot else REQUIRED_SCHEMA_VERSION)
+        ),
         missing_required=missing,
         capabilities={
             "aggregate_attendance": ready,
             "per_slot_attendance": slot,
+            "database_boundary_rules": boundary,
         },
     )
 

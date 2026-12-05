@@ -14,6 +14,7 @@ import pytest
 
 from .conftest import (
     JAVA_ID,
+    LAB_ID,
     MATH_ID,
     delete_records,
     insert_baseline,
@@ -343,6 +344,102 @@ def test_bulk_writes_are_idempotent(user_factory, db):
         assert len(rows) == 2
         assert _subject(_dashboard(client), MATH_ID)["total_conducted"] == 11
         assert _subject(_dashboard(client), JAVA_ID)["total_conducted"] == 2
+    finally:
+        delete_records(db, user_id)
+        client.close()
+
+
+def test_direct_postgrest_business_rules(user_factory, db):
+    user_id, headers, client = user_factory()
+    postgrest = os.environ.get("NOBUNK_INTEGRATION_POSTGREST_URL")
+    anon = os.environ.get("NOBUNK_INTEGRATION_ANON_KEY")
+    if not postgrest or not anon:
+        pytest.skip("direct PostgREST URL not configured")
+    pg_headers = {
+        "apikey": anon,
+        "Authorization": headers["Authorization"],
+        "Prefer": "return=representation",
+    }
+    try:
+        insert_baseline(db, user_id, MATH_ID, 10, 9, BASELINE_CUTOFF)
+
+        def insert_record(**overrides):
+            row = {
+                "user_id": user_id,
+                "subject_id": MATH_ID,
+                "date": PAST_MONDAY,
+                "status": "present",
+                "session_count": 1,
+                "session_index": 0,
+            }
+            row.update(overrides)
+            return httpx.post(
+                f"{postgrest}/attendance_records",
+                json=row,
+                headers=pg_headers,
+                timeout=10,
+            )
+
+        # Covered by the baseline.
+        assert insert_record(date="2026-09-28").status_code == 400
+        # Holiday (seeded 2026-11-23).
+        assert insert_record(date="2026-11-23").status_code == 400
+        # Unscheduled subject/date (Java on Tuesday).
+        assert insert_record(subject_id=JAVA_ID, date=PAST_TUESDAY).status_code == 400
+        # Wrong aggregate weight (Java Monday has two sessions).
+        assert insert_record(subject_id=JAVA_ID, session_count=1).status_code == 400
+        # Cancelled is server-managed.
+        assert insert_record(status="cancelled").status_code == 400
+        # A valid direct write still works (RLS + triggers agree).
+        valid = insert_record()
+        assert valid.status_code == 201, valid.text
+
+        # User-editable columns are constrained.
+        target = httpx.patch(
+            f"{postgrest}/users?id=eq.{user_id}",
+            json={"attendance_target": 90},
+            headers=pg_headers,
+            timeout=10,
+        )
+        assert target.status_code == 400, target.text
+        cohort = httpx.patch(
+            f"{postgrest}/users?id=eq.{user_id}",
+            json={"section": "Z"},
+            headers=pg_headers,
+            timeout=10,
+        )
+        assert cohort.status_code == 400, cohort.text
+
+        # Baselines cannot be deleted by a client.
+        deleted = httpx.delete(
+            f"{postgrest}/attendance_baselines?user_id=eq.{user_id}",
+            headers=pg_headers,
+            timeout=10,
+        )
+        assert deleted.status_code in (401, 403), deleted.text
+    finally:
+        delete_records(db, user_id)
+        client.close()
+
+
+def test_schedule_engine_and_db_trigger_agree(user_factory, db):
+    user_id, _headers, client = user_factory()
+    try:
+        # replace_day: Saturday 2026-11-28 runs the Monday timetable.
+        replaced = _mark(client, MATH_ID, "2026-11-28", "present")
+        assert replaced.status_code == 200, replaced.text
+
+        # cancel_subject: Math is cancelled on Monday 2026-11-16.
+        cancelled = _mark(client, MATH_ID, "2026-11-16", "present")
+        assert cancelled.status_code == 400, cancelled.text
+
+        # IAT blackout range: 2026-11-17..2026-11-18.
+        blackout = _mark(client, MATH_ID, "2026-11-17", "present")
+        assert blackout.status_code == 400, blackout.text
+
+        # Lab batch A2 has a Monday 09:00 session; the trigger must agree.
+        lab = _mark(client, LAB_ID, "2026-11-30", "present")
+        assert lab.status_code == 200, lab.text
     finally:
         delete_records(db, user_id)
         client.close()

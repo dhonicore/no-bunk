@@ -36,6 +36,9 @@ Covered:
 - target changes and forecast targets;
 - concurrent writes and duplicate requests (no double counting);
 - cross-user isolation through the API and direct PostgREST/RLS;
+- direct PostgREST business-rule bypass (baseline coverage, holidays,
+  unscheduled sessions, session_count, target/cohort constraints, baseline
+  deletion);
 - schema compatibility (013 column and unique key).
 
 CI runs this suite in the `integration-postgres` job.

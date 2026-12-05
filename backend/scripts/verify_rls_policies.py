@@ -52,6 +52,7 @@ findings are supplied through optional trailing arguments.
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import sys
@@ -59,12 +60,12 @@ from collections import defaultdict
 
 SHARED_TABLES = {
     "semester_config", "subjects", "phases", "timetable_entries",
-    "timetable_overrides", "events", "holidays",
+    "timetable_overrides", "events", "holidays", "schema_capabilities",
 }
 USER_TABLES = {
     "users": ("id", {"SELECT", "INSERT", "UPDATE"}),
     "attendance_records": ("user_id", {"SELECT", "INSERT", "UPDATE", "DELETE"}),
-    "attendance_baselines": ("user_id", {"SELECT", "INSERT", "UPDATE", "DELETE"}),
+    "attendance_baselines": ("user_id", {"SELECT", "INSERT", "UPDATE"}),
 }
 # Migration 008 created this table with RLS enabled and deliberately no
 # policies: it is admin/backfill-script only (default deny for public roles).
@@ -105,9 +106,30 @@ REQUIRED_TRIGGERS = {
     "trg_users_semester_immutable": (
         "users", "prevent_client_semester_change"),
 }
+# 014 database-boundary rules. Optional for rolling compatibility: a
+# pre-014 database still serves the API (application validation remains),
+# but direct PostgREST writes are not fully constrained. CI's full-migration
+# job passes --require-014.
+REQUIRED_BOUNDARY_FUNCTIONS = {
+    "nobunk_session_count",
+    "nobunk_scheduled_count_through",
+    "validate_attendance_record",
+    "validate_attendance_baseline",
+    "validate_user_profile",
+}
+REQUIRED_BOUNDARY_TRIGGERS = {
+    "trg_records_validate",
+    "trg_baselines_validate",
+    "trg_users_validate_profile",
+}
+REQUIRED_BOUNDARY_CONSTRAINTS = {
+    "users_attendance_target_allowed",
+    "attendance_records_status_not_cancelled",
+}
 # 008's review queue is a one-off backfill output; the API never reads it.
 # Absence is accepted; presence must still be RLS-enabled and default-deny.
-OPTIONAL_TABLES = {"baseline_as_of_review"}
+# schema_capabilities is created by 014; absence is the pre-014 state.
+OPTIONAL_TABLES = {"baseline_as_of_review", "schema_capabilities"}
 # USAGE/SELECT on sequences is commonly granted by Supabase defaults; UPDATE
 # and ALL let a public caller change sequence state (setval) and are never safe.
 SEQUENCE_DANGEROUS_PRIVS = {"UPDATE", "ALL"}
@@ -274,6 +296,7 @@ def verify_state(
     triggers: list[dict] | None = None,
     role_attributes: dict[str, dict] | None = None,
     require_final_state: bool = False,
+    require_boundary_rules: bool = False,
 ) -> list[str]:
     """Return human-readable policy violations (empty = state is secure).
 
@@ -325,6 +348,8 @@ def verify_state(
 
     # 4. Shared tables: SELECT-only for anon/authenticated, no write grants.
     for table in sorted(SHARED_TABLES):
+        if table in OPTIONAL_TABLES and table not in rls_enabled:
+            continue  # 014 not applied
         for row in by_table.get(table, []):
             if row["cmd"] in WRITE_CMDS and _covers(row, PUBLIC_ROLES):
                 problems.append(
@@ -610,6 +635,46 @@ def verify_state(
                         f"{table}: trigger {name} must check INSERT and user_id"
                     )
 
+    # 15b. 014 database-boundary rules. Optional by default so a pre-014
+    # database can still deploy; the full-migration CI job requires them.
+    boundary_present = {
+        f["name"] for f in (functions or [])
+        if str(f.get("schema", "public")).strip().lower() == "public"
+    }
+    boundary_triggers = {t.get("name") for t in (triggers or [])}
+    boundary_constraints = {c.get("name") for c in (constraints or [])}
+    missing_boundary = []
+    missing_boundary.extend(
+        f"function public.{name}" for name in sorted(
+            REQUIRED_BOUNDARY_FUNCTIONS - boundary_present)
+    )
+    missing_boundary.extend(
+        f"trigger {name}" for name in sorted(
+            REQUIRED_BOUNDARY_TRIGGERS - boundary_triggers)
+    )
+    missing_boundary.extend(
+        f"constraint {name}" for name in sorted(
+            REQUIRED_BOUNDARY_CONSTRAINTS - boundary_constraints)
+    )
+    if missing_boundary:
+        if require_boundary_rules:
+            problems.extend(
+                f"014 database-boundary rule missing: {item}"
+                for item in missing_boundary
+            )
+        elif (
+            boundary_present & REQUIRED_BOUNDARY_FUNCTIONS
+            or boundary_triggers & REQUIRED_BOUNDARY_TRIGGERS
+            or boundary_constraints & REQUIRED_BOUNDARY_CONSTRAINTS
+        ):
+            # Only warn on a PARTIAL 014 application. A completely pre-014
+            # database is a supported rolling-deploy state; the full-migration
+            # CI job and check_schema_readiness.py report it explicitly.
+            problems.append(
+                "WARNING: 014 database-boundary rules are partially applied: "
+                + ", ".join(missing_boundary)
+            )
+
     # 16. Privileged role attributes. service_role BYPASSRLS is a documented
     # Supabase invariant that backfill scripts depend on. postgres is advisory:
     # app requests are scoped by RLS policies either way, but SQL-editor
@@ -843,6 +908,14 @@ def fetch_final_state(dsn: str) -> tuple[list[dict], list[dict], list[dict], dic
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--require-014",
+        action="store_true",
+        help="fail when 014 database-boundary rules are not applied",
+    )
+    args = parser.parse_args()
+
     # Never fall back to a generic DATABASE_URL: that could silently verify a
     # different database than the Supabase project under audit.
     dsn = os.environ.get("SUPABASE_DB_URL")
@@ -864,6 +937,7 @@ def main() -> int:
         sequence_privileges=sequence_privileges,
         columns=columns, constraints=constraints, triggers=triggers,
         role_attributes=role_attributes, require_final_state=True,
+        require_boundary_rules=args.require_014,
     )
     failures = [p for p in problems if not p.startswith("WARNING:")]
     warnings = [p for p in problems if p.startswith("WARNING:")]

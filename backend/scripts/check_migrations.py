@@ -41,6 +41,7 @@ MANIFEST: dict[str, str] = {
     "011_drop_legacy_permissive_policies.sql": "recovery",
     "012_hardening.sql": "final",
     "013_record_session_index.sql": "schema",
+    "014_database_boundary_rules.sql": "final",
 }
 
 GUARD_SETTINGS = {
@@ -112,7 +113,7 @@ def check(directory: Path = MIGRATIONS) -> list[str]:
         # The final migration must be self-contained: drop every permissive
         # policy on every table and re-create the user-scoped policies, so a
         # later re-run of 004 cannot silently reopen user tables.
-        if kind == "final":
+        if name == "012_hardening.sql":
             for marker in (
                 "AUTHORITATIVE production end state",
                 "policyname LIKE 'dev_all%'",
@@ -125,6 +126,20 @@ def check(directory: Path = MIGRATIONS) -> list[str]:
             ):
                 if marker not in text:
                     problems.append(f"{name}: missing final-state marker {marker!r}")
+
+        if name == "014_database_boundary_rules.sql":
+            for marker in (
+                "validate_attendance_record",
+                "validate_attendance_baseline",
+                "validate_user_profile",
+                "nobunk_session_count",
+                "nobunk_scheduled_count_through",
+                "REVOKE DELETE ON attendance_baselines",
+                "users_attendance_target_allowed",
+                "attendance_records_status_not_cancelled",
+            ):
+                if marker not in text:
+                    problems.append(f"{name}: missing boundary marker {marker!r}")
 
     return sorted(set(problems))
 

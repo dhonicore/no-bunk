@@ -38,6 +38,22 @@ REQUIRED_TRIGGERS = {
     "trg_records_subject_semester",
     "trg_users_semester_immutable",
 }
+BOUNDARY_FUNCTIONS = {
+    "nobunk_session_count",
+    "nobunk_scheduled_count_through",
+    "validate_attendance_record",
+    "validate_attendance_baseline",
+    "validate_user_profile",
+}
+BOUNDARY_TRIGGERS = {
+    "trg_records_validate",
+    "trg_baselines_validate",
+    "trg_users_validate_profile",
+}
+BOUNDARY_CONSTRAINTS = {
+    "users_attendance_target_allowed",
+    "attendance_records_status_not_cancelled",
+}
 OPTIONAL_013_COLUMN = ("attendance_records", "session_index")
 OPTIONAL_013_CONSTRAINT = "attendance_records_user_subject_date_slot_key"
 OPTIONAL_013_BOUNDS = "attendance_records_session_index_bounds"
@@ -98,16 +114,41 @@ def _fetch(dsn: str) -> dict:
                 """
             )
             rls = {r[0]: (bool(r[1]), bool(r[2])) for r in cur.fetchall()}
+
+            cur.execute(
+                """
+                SELECT table_name, grantee, privilege_type
+                FROM information_schema.table_privileges
+                WHERE table_schema = 'public'
+                  AND table_name = 'attendance_baselines'
+                """
+            )
+            baseline_grants = [
+                (r[1], str(r[2]).upper()) for r in cur.fetchall()
+            ]
+
+            cur.execute("SELECT to_regclass('public.schema_capabilities')")
+            capabilities = set()
+            if cur.fetchone()[0] is not None:
+                cur.execute(
+                    """
+                    SELECT capability FROM schema_capabilities
+                    WHERE capability = 'database_boundary_rules'
+                    """
+                )
+                capabilities = {r[0] for r in cur.fetchall()}
     return {
         "columns": columns,
         "constraints": constraints,
         "functions": functions,
         "triggers": triggers,
         "rls": rls,
+        "baseline_grants": baseline_grants,
+        "capabilities": capabilities,
     }
 
 
-def check(state: dict, require_013: bool) -> tuple[list[str], list[str]]:
+def check(state: dict, require_013: bool, require_014: bool = False) -> tuple[list[str], list[str]]:
     failures: list[str] = []
     warnings: list[str] = []
 
@@ -151,6 +192,42 @@ def check(state: dict, require_013: bool) -> tuple[list[str], list[str]]:
             failures.append(message)
         else:
             warnings.append(message)
+
+    missing_boundary = []
+    missing_boundary.extend(
+        f"function public.{name}" for name in sorted(
+            BOUNDARY_FUNCTIONS - state["functions"])
+    )
+    missing_boundary.extend(
+        f"trigger {name}" for name in sorted(
+            BOUNDARY_TRIGGERS - state["triggers"])
+    )
+    missing_boundary.extend(
+        f"constraint {name}" for name in sorted(
+            BOUNDARY_CONSTRAINTS - set(state["constraints"]))
+    )
+    if "database_boundary_rules" not in state["capabilities"]:
+        missing_boundary.append("capability database_boundary_rules")
+    if missing_boundary:
+        message = (
+            "014 not fully applied: " + ", ".join(missing_boundary)
+            + " (application validation remains, but direct PostgREST writes "
+              "are not fully constrained)"
+        )
+        if require_014:
+            failures.append(message)
+        else:
+            warnings.append(message)
+
+    if any(
+        grantee in ("anon", "authenticated", "PUBLIC")
+        and privilege == "DELETE"
+        for grantee, privilege in state["baseline_grants"]
+    ):
+        failures.append(
+            "attendance_baselines: DELETE must not be granted to public roles"
+        )
+
     return failures, warnings
 
 
@@ -160,6 +237,11 @@ def main() -> int:
         "--require-013",
         action="store_true",
         help="fail when migration 013 is not applied (post-migration verification)",
+    )
+    parser.add_argument(
+        "--require-014",
+        action="store_true",
+        help="fail when migration 014 database-boundary rules are not applied",
     )
     args = parser.parse_args()
 
@@ -173,7 +255,7 @@ def main() -> int:
         print(f"Schema readiness FAILED: could not inspect database ({type(exc).__name__}).")
         return 1
 
-    failures, warnings = check(state, args.require_013)
+    failures, warnings = check(state, args.require_013, args.require_014)
     if failures:
         print("Schema readiness FAILED:")
         for item in failures:

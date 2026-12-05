@@ -50,6 +50,7 @@ MIGRATIONS = [
     "011_drop_legacy_permissive_policies.sql",
     "012_hardening.sql",
     "013_record_session_index.sql",
+    "014_database_boundary_rules.sql",
 ]
 
 
