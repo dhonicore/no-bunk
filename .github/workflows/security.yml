@@ -65,6 +65,8 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install "psycopg[binary]==3.2.10"
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - name: Bootstrap Supabase-compatible roles and auth.uid()
         run: psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f backend/scripts/test_db_bootstrap.sql
       - name: Apply production migrations in order (013 included)
