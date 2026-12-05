@@ -55,6 +55,15 @@ def test_health_is_exempt():
         assert client.get("/api/health").status_code == 200
 
 
+def test_api_responses_are_not_cacheable():
+    client = TestClient(default_app)
+    resp = client.get("/api/health")
+    assert resp.status_code == 200
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["pragma"] == "no-cache"
+    assert "Authorization" in resp.headers["vary"]
+
+
 def test_expensive_endpoint_has_stricter_limit():
     client = _client()
     assert client.get("/api/attendance/baseline").status_code == 200

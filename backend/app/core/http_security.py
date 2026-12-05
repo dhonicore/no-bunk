@@ -71,6 +71,18 @@ class SecurityHeadersApp(FastAPI):
                     headers.setdefault(name, value)
                 if scope.get("scheme") == "https":
                     headers.setdefault("Strict-Transport-Security", _HSTS)
+                # Authenticated API responses must never be stored by a
+                # browser, proxy or CDN. Static assets are served by Vercel
+                # with immutable caching and never pass through this app.
+                if str(scope.get("path", "")).startswith("/api/"):
+                    headers.setdefault("Cache-Control", "no-store")
+                    headers.setdefault("Pragma", "no-cache")
+                    vary = headers.get("Vary")
+                    if vary:
+                        if "authorization" not in vary.lower():
+                            headers["Vary"] = f"{vary}, Authorization"
+                    else:
+                        headers["Vary"] = "Authorization"
             await send(message)
 
         await super().__call__(scope, receive, send_with_headers)

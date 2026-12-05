@@ -41,6 +41,60 @@ function retryDelayMs(err: unknown, attempt: number): number {
 const cache = new Map<string, CacheEntry<unknown>>();
 const inflight = new Map<string, Promise<FetchResult<unknown>>>();
 
+// Cross-tab invalidation. Attendance writes and target changes in one tab
+// must not leave another tab showing stale verdicts. BroadcastChannel is
+// optional (older browsers/tests); the local cache still works without it.
+const CACHE_CHANNEL = "nobunk-cache";
+type CacheMessage =
+  | { type: "invalidate"; key: string }
+  | { type: "invalidate-prefix"; prefix: string }
+  | { type: "clear" };
+
+let channel: BroadcastChannel | null = null;
+let remoteEpoch = 0;
+const remoteListeners = new Set<() => void>();
+
+function subscribeRemote(listener: () => void): () => void {
+  remoteListeners.add(listener);
+  return () => {
+    remoteListeners.delete(listener);
+  };
+}
+
+function getRemoteEpoch(): number {
+  return remoteEpoch;
+}
+
+function bumpRemoteEpoch(): void {
+  remoteEpoch += 1;
+  for (const listener of remoteListeners) listener();
+}
+
+function getChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === "undefined") return null;
+  if (channel) return channel;
+  channel = new BroadcastChannel(CACHE_CHANNEL);
+  channel.onmessage = (event: MessageEvent<CacheMessage>) => {
+    const message = event.data;
+    if (!message) return;
+    if (message.type === "invalidate") {
+      invalidateCacheLocal(message.key);
+      bumpRemoteEpoch();
+    } else if (message.type === "invalidate-prefix") {
+      invalidateCacheStartingWithLocal(message.prefix);
+      bumpRemoteEpoch();
+    } else if (message.type === "clear") {
+      // The identity epoch reset already makes mounted hooks refetch.
+      clearAllCachedQueriesLocal();
+    }
+  };
+  return channel;
+}
+
+function broadcast(message: CacheMessage): void {
+  getChannel()?.postMessage(message);
+}
+
 // Every cache key is scoped to the authenticated identity. Even if a caller
 // forgets to clear the cache on logout, user A's response can never be read
 // under user B's identity. "anonymous" is used before bootstrap / after logout.
@@ -132,6 +186,11 @@ export function getCached<T>(key: string): T | undefined {
 }
 
 export function invalidateCache(key: string): void {
+  invalidateCacheLocal(key);
+  broadcast({ type: "invalidate", key });
+}
+
+function invalidateCacheLocal(key: string): void {
   const cacheKey = scoped(key);
   cache.delete(cacheKey);
   // Drop any pre-write request too: a non-forced mount after invalidation
@@ -141,6 +200,11 @@ export function invalidateCache(key: string): void {
 }
 
 export function invalidateCacheStartingWith(prefix: string): void {
+  invalidateCacheStartingWithLocal(prefix);
+  broadcast({ type: "invalidate-prefix", prefix });
+}
+
+function invalidateCacheStartingWithLocal(prefix: string): void {
   const scopedPrefix = `${cacheIdentity}|${prefix}`;
   for (const key of [...cache.keys(), ...inflight.keys()]) {
     if (key.startsWith(scopedPrefix)) {
@@ -153,6 +217,11 @@ export function invalidateCacheStartingWith(prefix: string): void {
 
 /** Called on logout / identity change so user A's data never reaches user B. */
 export function clearAllCachedQueries(): void {
+  clearAllCachedQueriesLocal();
+  broadcast({ type: "clear" });
+}
+
+function clearAllCachedQueriesLocal(): void {
   for (const key of [...cache.keys(), ...inflight.keys()]) {
     cache.delete(key);
     inflight.delete(key);
@@ -178,6 +247,7 @@ export function useCachedQuery<T>(
   fetcher: () => Promise<T>,
 ): CachedQueryResult<T> {
   const epoch = useSyncExternalStore(subscribeIdentity, getIdentityEpoch);
+  const remote = useSyncExternalStore(subscribeRemote, getRemoteEpoch);
   const cacheKey = scoped(key);
   const cached = cache.get(cacheKey) as CacheEntry<T> | undefined;
   const [data, setData] = useState<T | null>(cached?.data ?? null);
@@ -188,6 +258,7 @@ export function useCachedQuery<T>(
   const keyRef = useRef(cacheKey);
   const prevKeyRef = useRef(cacheKey);
   const prevEpochRef = useRef(epoch);
+  const prevRemoteRef = useRef(remote);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasDataRef = useRef(!!cached);
   const retryCountRef = useRef(0);
@@ -299,6 +370,14 @@ export function useCachedQuery<T>(
       }
     };
   }, [runFetch, cacheKey, epoch]);
+
+  // A write in another tab invalidated this key. The local cache entry was
+  // already dropped by the channel handler; refetch authoritative state.
+  useEffect(() => {
+    if (prevRemoteRef.current === remote) return;
+    prevRemoteRef.current = remote;
+    void runFetch(true);
+  }, [remote, runFetch]);
 
   const refetch = useCallback((): Promise<void> => {
     retryCountRef.current = 0;
