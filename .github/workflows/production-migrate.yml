@@ -125,6 +125,13 @@ jobs:
           SUPABASE_DB_URL="$RESTORE_DSN" \
             python backend/scripts/production_boundary_audit.py
 
+      - name: Diagnose existing boundary violations (aggregated, no PII)
+        if: always() && (inputs.mode == 'rehearse' || inputs.mode == 'apply')
+        continue-on-error: true
+        run: |
+          SUPABASE_DB_URL="$RESTORE_DSN" \
+            python backend/scripts/production_boundary_diagnostics.py
+
       - name: Apply migrations 013 and 014 to production
         if: inputs.mode == 'apply'
         env:
