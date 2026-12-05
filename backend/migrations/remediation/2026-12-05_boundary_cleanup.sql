@@ -23,6 +23,9 @@
 
 BEGIN;
 
+SET LOCAL lock_timeout = '10s';
+SET LOCAL statement_timeout = '60s';
+
 CREATE SCHEMA IF NOT EXISTS remediation;
 REVOKE ALL ON SCHEMA remediation FROM PUBLIC, anon, authenticated;
 

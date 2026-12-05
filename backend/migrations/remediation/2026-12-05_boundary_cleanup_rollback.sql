@@ -11,6 +11,8 @@
 
 BEGIN;
 
+SET LOCAL lock_timeout = '10s';
+SET LOCAL statement_timeout = '60s';
 SET LOCAL session_replication_role = replica;
 
 INSERT INTO public.attendance_records

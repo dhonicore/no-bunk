@@ -115,6 +115,7 @@ jobs:
           for f in 013_record_session_index.sql 014_database_boundary_rules.sql; do
             echo "Rehearsing $f on restored copy"
             psql "$RESTORE_DSN" -v ON_ERROR_STOP=1 \
+              -c "SET lock_timeout='10s'; SET statement_timeout='60s';" \
               -f "backend/migrations/$f"
           done
           SUPABASE_DB_URL="$RESTORE_DSN" \
@@ -143,6 +144,14 @@ jobs:
           SUPABASE_DB_URL="$RESTORE_DSN" \
             python backend/scripts/production_boundary_diagnostics.py
 
+      - name: Fresh production preflight before apply
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_migration_preflight.py --fail-on-blockers
+
       - name: Apply migrations 013 and 014 to production
         if: inputs.mode == 'apply'
         env:
@@ -152,6 +161,7 @@ jobs:
           for f in 013_record_session_index.sql 014_database_boundary_rules.sql; do
             echo "Applying $f to production"
             psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 \
+              -c "SET lock_timeout='10s'; SET statement_timeout='60s';" \
               -f "backend/migrations/$f"
           done
           echo "Applying boundary cleanup to production"
