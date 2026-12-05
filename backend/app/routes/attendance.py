@@ -467,6 +467,31 @@ def set_baseline(
     scheduled = _count_scheduled_classes(db, semester_id, section, batch, as_of_date)
     subject_names = ctx.subject_map
 
+    # Reject empty/duplicate payloads before touching the database. An empty
+    # save must not mark the account onboarded without a baseline.
+    if not payload.baselines:
+        raise HTTPException(status_code=400, detail="At least one baseline is required")
+    subject_ids = [b.subject_id for b in payload.baselines]
+    if len(set(subject_ids)) != len(subject_ids):
+        raise HTTPException(status_code=400, detail="Duplicate subject in baseline payload")
+
+    # One records read for all subjects (was one query per subject).
+    records_by_subject: dict[str, list] = {}
+    records = db_ops.read(
+        "load baseline overlap records",
+        lambda: (
+            db.table("attendance_records")
+            .select("subject_id, date")
+            .eq("user_id", user_id)
+            .in_("subject_id", subject_ids)
+            .execute()
+        ),
+    ).data or []
+    for r in records:
+        sid = r.get("subject_id")
+        if sid:
+            records_by_subject.setdefault(sid, []).append(r)
+
     for b in payload.baselines:
         _validate_subject_from_ctx(ctx, b.subject_id)
         max_scheduled = scheduled.get(b.subject_id, 0)
@@ -481,18 +506,8 @@ def set_baseline(
         # Re-submitting with a later cutoff would silently exclude any
         # records already logged in between (count_records_after_cutoffs
         # drops record.date <= cutoff). Refuse instead of losing them.
-        records = db_ops.read(
-            "load baseline overlap records",
-            lambda: (
-                db.table("attendance_records")
-                .select("id, date")
-                .eq("user_id", user_id)
-                .eq("subject_id", b.subject_id)
-                .execute()
-            ),
-        ).data or []
         covered = [
-            r for r in records
+            r for r in records_by_subject.get(b.subject_id, [])
             if (d := _parse_iso_date(r.get("date"))) is not None and d <= as_of_date
         ]
         if covered:
@@ -506,54 +521,26 @@ def set_baseline(
                 ),
             )
 
-    # Batched existence check: one SELECT for all subjects instead of one
-    # per baseline (N+1). Updates stay per-row (different values per subject);
-    # inserts stay bulk. No behavior change — same upsert semantics.
-    subject_ids = [b.subject_id for b in payload.baselines]
-    existing_by_subject: dict[str, str] = {}
-    if subject_ids:
-        existing_rows = db_ops.read(
-            "load existing baselines",
-            lambda: (
-                db.table("attendance_baselines")
-                .select("id, subject_id")
-                .eq("user_id", user_id)
-                .in_("subject_id", subject_ids)
-                .execute()
-            ),
-        ).data or []
-        for r in existing_rows:
-            if r.get("subject_id") and r.get("id"):
-                # First row wins; duplicates cannot exist (unique key).
-                existing_by_subject.setdefault(r["subject_id"], r["id"])
-
-    rows = []
-    for b in payload.baselines:
-        row = {
+    # One idempotent upsert for the whole payload (was one SELECT plus one
+    # UPDATE per existing subject). The unique key is (user_id, subject_id).
+    rows = [
+        {
             "user_id": user_id,
             "subject_id": b.subject_id,
             "conducted": b.conducted,
             "present": b.present,
             "as_of_date": as_of_date.isoformat(),
         }
-        existing_id = existing_by_subject.get(b.subject_id)
-        if existing_id:
-            db_ops.write(
-                "update attendance baseline",
-                lambda existing_id=existing_id, b=b: (
-                    db.table("attendance_baselines").update(
-                        {"conducted": b.conducted, "present": b.present, "as_of_date": as_of_date.isoformat()}
-                    ).eq("id", existing_id).execute()
-                ),
-            )
-        else:
-            rows.append(row)
-
-    if rows:
-        db_ops.write(
-            "insert attendance baselines",
-            lambda: db.table("attendance_baselines").insert(rows).execute(),
-        )
+        for b in payload.baselines
+    ]
+    db_ops.write(
+        "upsert attendance baselines",
+        lambda: (
+            db.table("attendance_baselines")
+            .upsert(rows, on_conflict="user_id,subject_id")
+            .execute()
+        ),
+    )
 
     # Only a successful baseline save marks the account onboarded. Clients
     # cannot flip this flag through PATCH /api/users/me. A failure here is

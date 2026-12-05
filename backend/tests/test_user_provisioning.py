@@ -100,6 +100,11 @@ class _FakeTable:
         self._insert_rows = rows if isinstance(rows, list) else [rows]
         return self
 
+    def upsert(self, rows, on_conflict=None):
+        self._upsert_rows = rows if isinstance(rows, list) else [rows]
+        self._on_conflict = on_conflict
+        return self
+
     def update(self, data):
         self._updates = data
         return self
@@ -122,6 +127,21 @@ class _FakeTable:
                     and all(str(r.get(k)) <= str(v) for k, v in lte.items())
                     and all(str(r.get(k)) >= str(v) for k, v in gte.items())]
 
+        upsert_rows = getattr(self, "_upsert_rows", None)
+        if upsert_rows is not None:
+            keys = [k.strip() for k in (getattr(self, "_on_conflict", "") or "").split(",") if k.strip()]
+            for row in upsert_rows:
+                match = next(
+                    (r for r in rows if keys and all(r.get(k) == row.get(k) for k in keys)),
+                    None,
+                )
+                if match is not None:
+                    match.update(row)
+                else:
+                    new_row = dict(row)
+                    new_row.setdefault("id", f"fake-{len(rows)}")
+                    rows.append(new_row)
+            return SimpleNamespace(data=[dict(r) for r in upsert_rows])
         if self._insert_rows is not None:
             if self._db.on_insert is not None:
                 self._db.on_insert(self._insert_rows)

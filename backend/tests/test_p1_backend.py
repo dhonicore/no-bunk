@@ -202,8 +202,8 @@ def test_dashboard_issues_single_phase_query():
         _release()
 
 
-def test_baseline_save_batches_existence_check():
-    """N baselines → 1 existence SELECT via in_ (was N)."""
+def test_baseline_save_is_one_upsert():
+    """N baselines → 1 upsert (was 1 existence SELECT + N updates)."""
     db = _CountingDB(_store())
     client = _client(db)
     try:
@@ -213,10 +213,10 @@ def test_baseline_save_batches_existence_check():
                 {"subject_id": "java", "conducted": 2, "present": 2},
             ]}, headers={"Authorization": "Bearer x"})
         assert resp.status_code == 200, resp.text
-        in_calls = [s for s in db.seen if s[0] == "in_" and s[1] == "attendance_baselines"]
-        assert len(in_calls) == 1, f"expected 1 batched in_ call, got {in_calls}"
-        assert set(in_calls[0][3]) == {"math", "java"}
-        print("  OK  baseline save existence check: 1 in_ query (was 2)")
+        baseline_calls = [c for c in db.calls if c == "attendance_baselines"]
+        assert len(baseline_calls) == 1, f"expected 1 upsert, got {baseline_calls}"
+        assert {r["subject_id"] for r in db.store["attendance_baselines"]} == {"math", "java"}
+        print("  OK  baseline save: 1 upsert (was 1 SELECT + N updates)")
     finally:
         _release()
 

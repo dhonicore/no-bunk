@@ -44,6 +44,9 @@ from app.services import attendance as engine
 # forecast request). Under load that means unbounded thread/memory growth.
 # A single lazily-created, bounded pool is shared by all callers instead.
 # Max workers must stay >= the largest fan-out (5 parallel semester reads).
+# 8 is the measured optimum on the local PostgreSQL/PostgREST harness:
+# raising it to 32 reduced throughput (48→39 req/s at 50-100 concurrent) and
+# increased p95 (2.2s→3.0s), so the bottleneck is downstream, not this pool.
 _SHARED_MAX_WORKERS = 8
 
 _shared_executor: ThreadPoolExecutor | None = None

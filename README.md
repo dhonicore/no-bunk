@@ -142,6 +142,8 @@ disposable account).
 - Backup/restore, alerting and failed-attendance investigation procedures are
   in `backend/docs/OPERATIONS_RUNBOOK.md`. Production backup/alerting state is
   explicitly unverified there.
+- Local load-test evidence and before/after measurements are in
+  `backend/docs/PERFORMANCE_RESULTS.md` (non-production; see caveats).
 
 ## Security and privacy
 - Access tokens are accepted only as ES256 JWTs verified against Supabase's JWKS. There is no HS256/shared-secret path; failed verification returns 401 with no internal detail.
