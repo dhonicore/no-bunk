@@ -318,6 +318,27 @@ def test_home_collapses_fanout_and_folds_yesterday():
         assert resp2.status_code == 200, resp2.text
         assert resp2.json()["pending_yesterday"] is True
         print("  OK  /api/home pending_yesterday True when unmarked classes exist")
+
+        # A baseline covering yesterday already counts that class. The nudge
+        # must not send the user to a History row the write path rejects.
+        store3 = _store()
+        store3["timetable_entries"].append({
+            "semester_id": SEM, "section": "A", "batch": None, "day_of_week": tuesday.weekday(),
+            "subject_id": "math", "subject_name": "Math",
+            "start_time": "09:00", "end_time": "10:00",
+            "room": "R1", "is_lab": False,
+        })
+        store3["attendance_baselines"] = [{
+            "user_id": USER, "subject_id": "math", "conducted": 4,
+            "present": 3, "as_of_date": tuesday.isoformat(),
+        }]
+        db3 = _CountingDB(store3)
+        client3 = _client(db3)
+        with patch("app.routes.home.today_local", return_value=TODAY):
+            resp3 = client3.get("/api/home", headers={"Authorization": "Bearer x"})
+        assert resp3.status_code == 200, resp3.text
+        assert resp3.json()["pending_yesterday"] is False
+        print("  OK  /api/home nudge ignores baseline-covered yesterday")
     finally:
         _release()
 

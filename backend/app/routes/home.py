@@ -105,6 +105,7 @@ def get_home(
     floor, _goal, phase = resolve_targets(db, user_target, semester_id, today)
     baselines_result = baselines_future.result()
     records_result = records_future.result()
+    y_cutoffs = baseline_cutoffs(baselines_result)
 
     status_target = float(floor)
     planning_target = float(user_target) if user_target > 0 else 85.0
@@ -349,7 +350,19 @@ def get_home(
         pending_yesterday = False
         y_unmarked = 0
     else:
-        y_unmarked = sum(1 for c in y_classes if recorded_yesterday.get(c.get("subject_id")) is None)
+        # A class covered by the aggregate onboarding baseline is already
+        # counted; it is not "unmarked" and must not produce a nudge that
+        # History will refuse to edit.
+        def _covered(subject_id: str) -> bool:
+            cutoff = y_cutoffs.get(subject_id)
+            return cutoff is not None and yesterday <= cutoff
+
+        y_unmarked = sum(
+            1
+            for c in y_classes
+            if recorded_yesterday.get(c.get("subject_id")) is None
+            and not _covered(c.get("subject_id", ""))
+        )
         pending_yesterday = y_unmarked > 0
 
     return {
