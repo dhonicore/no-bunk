@@ -6,7 +6,11 @@ import logging
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.core.observability import RequestContextMiddleware, get_request_id
+from app.core.observability import (
+    RequestContextMiddleware,
+    get_request_id,
+    scrub_sentry_event,
+)
 
 
 def _app() -> FastAPI:
@@ -65,3 +69,23 @@ def test_query_string_and_headers_are_not_logged(caplog):
     assert "student@example.com" not in line
     assert "Authorization" not in line
     assert json.loads(line)["path"] == "/probe"
+
+
+def test_sentry_event_scrubbing_removes_credentials_and_body():
+    event = {
+        "request": {
+            "data": {"email": "student@example.com"},
+            "cookies": {"session": "secret"},
+            "headers": {
+                "Authorization": "Bearer secret",
+                "apikey": "secret",
+                "Cookie": "secret",
+                "Content-Type": "application/json",
+            },
+        }
+    }
+    scrubbed = scrub_sentry_event(event)
+    request = scrubbed["request"]
+    assert "data" not in request
+    assert "cookies" not in request
+    assert request["headers"] == {"Content-Type": "application/json"}

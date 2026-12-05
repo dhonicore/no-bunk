@@ -13,7 +13,11 @@ from app.core.errors import DependencyError
 from app.core.deadline import RequestDeadlineMiddleware
 from app.core.http_security import SecurityHeadersApp, ServerTimingMiddleware
 from app.core.ratelimit import RateLimitMiddleware
-from app.core.observability import RequestContextMiddleware, get_request_id
+from app.core.observability import (
+    RequestContextMiddleware,
+    get_request_id,
+    scrub_sentry_event,
+)
 from app.core.schema import get_schema_status
 from app.core.database import get_db
 
@@ -58,21 +62,6 @@ def create_app() -> FastAPI:
         try:
             import sentry_sdk
 
-            def _scrub_event(event, _hint):
-                # Never send credentials, cookies or request bodies to Sentry.
-                request = event.get("request")
-                if isinstance(request, dict):
-                    request.pop("data", None)
-                    request.pop("cookies", None)
-                    headers = request.get("headers")
-                    if isinstance(headers, dict):
-                        for name in list(headers):
-                            if name.lower() in {
-                                "authorization", "apikey", "cookie", "set-cookie",
-                            }:
-                                headers.pop(name, None)
-                return event
-
             sentry_sdk.init(
                 dsn=settings.sentry_dsn,
                 environment=settings.environment,
@@ -80,7 +69,7 @@ def create_app() -> FastAPI:
                 traces_sample_rate=0.0,
                 send_default_pii=False,
                 max_request_body_size="never",
-                before_send=_scrub_event,
+                before_send=scrub_sentry_event,
             )
         except Exception as e:
             logger.warning("Sentry init failed: %s: %s", type(e).__name__, e)

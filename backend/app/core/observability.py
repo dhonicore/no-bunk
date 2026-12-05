@@ -34,6 +34,22 @@ def get_request_id() -> str:
     return _request_id.get()
 
 
+def scrub_sentry_event(event: dict, _hint=None) -> dict:
+    """Remove credentials, cookies and request bodies from a Sentry event."""
+    request = event.get("request")
+    if isinstance(request, dict):
+        request.pop("data", None)
+        request.pop("cookies", None)
+        headers = request.get("headers")
+        if isinstance(headers, dict):
+            for name in list(headers):
+                if name.lower() in {
+                    "authorization", "apikey", "cookie", "set-cookie",
+                }:
+                    headers.pop(name, None)
+    return event
+
+
 def _request_id_from_headers(scope: Scope) -> str:
     for key, value in scope.get("headers", []):
         if key.lower() == b"x-request-id":
