@@ -178,6 +178,61 @@ def _safe_date(value):
 # nothing" in the write path, see _check_baseline_overlap.
 
 
+def baseline_edit_window(row: dict | None) -> dict:
+    """Canonical per-subject edit boundary for a baseline row.
+
+    This is the ONE place that decides which dates History may edit. It
+    mirrors the write-path rule exactly, including the legacy NULL
+    fallback and the Asia/Kolkata creation-day conversion.
+
+    Returns:
+      mode: "none"          no baseline row → every date editable
+            "inclusive"     as_of_date present → dates <= cutoff covered
+            "before_created" legacy NULL → dates < created day covered
+            "blocked"       no as_of_date and no created_at → fail closed
+      cutoff: boundary date (ISO) or None
+      editable_from: first editable date (ISO) or None. None means either
+        "no restriction" (mode none) or "no editable dates" (mode blocked);
+        callers must branch on mode.
+    """
+    if not row:
+        return {"mode": "none", "cutoff": None, "editable_from": None}
+
+    as_of = _safe_date(row.get("as_of_date"))
+    if as_of is not None:
+        return {
+            "mode": "inclusive",
+            "cutoff": as_of.isoformat(),
+            "editable_from": (as_of + _timedelta(days=1)).isoformat(),
+        }
+
+    created = baseline_created_date(row.get("created_at"))
+    if created is not None:
+        return {
+            "mode": "before_created",
+            "cutoff": created.isoformat(),
+            "editable_from": created.isoformat(),
+        }
+
+    return {"mode": "blocked", "cutoff": None, "editable_from": None}
+
+
+def baseline_covers_date(row: dict | None, target_date: _date) -> bool:
+    """True when `target_date` is inside this baseline's covered window."""
+    window = baseline_edit_window(row)
+    mode = window["mode"]
+    if mode == "none":
+        return False
+    if mode == "blocked":
+        return True
+    cutoff = _safe_date(window["cutoff"])
+    if cutoff is None:
+        return True
+    if mode == "inclusive":
+        return target_date <= cutoff
+    return target_date < cutoff
+
+
 def baseline_cutoffs(baselines) -> dict[str, "_date | None"]:
     """subject_id → as_of_date for every baseline row (None = legacy NULL)."""
     cutoffs: dict[str, _date | None] = {}

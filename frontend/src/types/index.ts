@@ -179,12 +179,6 @@ export interface TodayForecastResponse {
   status_target?: number;
   /** User goal these verdicts were computed against (planning). */
   planning_target?: number;
-  /**
-   * Per-subject baseline coverage cutoff (ISO date). A day on or before
-   * this date is already represented by the aggregate onboarding baseline;
-   * the write path rejects per-class edits for it.
-   */
-  baseline_cutoffs?: Record<string, string | null>;
   classes: TodayForecastClass[];
 }
 
@@ -244,6 +238,18 @@ export interface AttendanceBaseline {
   created_at?: string | null;
   updated_at?: string | null;
   subjects?: { name: string | null; is_lab: boolean };
+  /**
+   * Canonical backend edit boundary. The frontend must not re-derive the
+   * legacy NULL / created_at / timezone rules.
+   * - none: no restriction
+   * - inclusive: dates <= edit_cutoff covered
+   * - before_created: dates < edit_cutoff covered
+   * - blocked: no editable dates
+   */
+  edit_mode?: "none" | "inclusive" | "before_created" | "blocked";
+  edit_cutoff?: string | null;
+  /** First editable date; null for mode none or blocked. */
+  editable_from?: string | null;
 }
 
 export interface BaselinesResponse {

@@ -7,6 +7,7 @@ import {
   fetchBaselines,
   recordAttendance,
   deleteAttendance,
+  attendanceErrorMessage,
 } from "../lib/api";
 import { useCachedQuery, invalidateCache, invalidateCacheStartingWith } from "../lib/useCachedQuery";
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from "../lib/sound";
@@ -79,12 +80,30 @@ function sessionLine(s: { start_time: string; end_time: string; room: string }):
 
 type SessionState = "present" | "absent" | null;
 
+interface EditWindow {
+  mode: "none" | "inclusive" | "before_created" | "blocked";
+  editableFrom: string | null;
+}
+
+/** Canonical backend boundary: covered when the selected day is before the
+ * first editable date. `blocked` means no date is editable. */
+function isCovered(window: EditWindow | undefined, selected: string): boolean {
+  if (!window) return false;
+  if (window.mode === "blocked") return true;
+  if (window.mode === "none") return false;
+  // inclusive / before_created: a missing boundary is malformed data, so
+  // fail closed rather than enabling an edit the backend may reject.
+  if (window.editableFrom === null) return true;
+  return selected < window.editableFrom;
+}
+
 function HistoryRow({
   group,
   state,
   saving,
   undoing,
   covered,
+  blocked,
   baselineUnknown,
   onSave,
 }: {
@@ -94,6 +113,8 @@ function HistoryRow({
   undoing: boolean;
   /** True when this day is already represented by the onboarding baseline. */
   covered: boolean;
+  /** True when the baseline has no usable coverage date (legacy data). */
+  blocked: boolean;
   /** True while the baseline cutoff query is loading or failed. */
   baselineUnknown: boolean;
   onSave: (subjectId: string, status: "present" | "absent") => void;
@@ -132,6 +153,8 @@ function HistoryRow({
         >
           {baselineUnknown ? (
             <span className="text-ink-faint">Checking baseline…</span>
+          ) : blocked ? (
+            <span className="text-ink-faint">Baseline incomplete</span>
           ) : covered ? (
             <span className="text-ink-faint">In baseline</span>
           ) : saving ? (
@@ -165,7 +188,7 @@ function HistoryRow({
               key={s}
               type="button"
               onClick={() => onSave(sid, s)}
-              disabled={saving || covered || baselineUnknown}
+              disabled={saving || covered || blocked || baselineUnknown}
               aria-pressed={active}
               aria-label={`${label} ${group.subject_name}`}
               className={cn(
@@ -174,7 +197,7 @@ function HistoryRow({
                 active && s === "absent" && "border-danger/30 bg-danger-dim text-danger",
                 !active && "border-border bg-transparent text-ink-muted hover:border-ink-faint hover:text-ink",
                 saving && !active && "opacity-50 pointer-events-none",
-                (covered || baselineUnknown) && "opacity-40 pointer-events-none",
+                (covered || blocked || baselineUnknown) && "opacity-40 pointer-events-none",
               )}
             >
               {busy ? "…" : label}
@@ -186,6 +209,10 @@ function HistoryRow({
       {baselineUnknown ? (
         <p className="mt-2 text-[11px] text-ink-faint">
           Checking your onboarding baseline before enabling edits.
+        </p>
+      ) : blocked ? (
+        <p className="mt-2 text-[11px] text-ink-faint">
+          This subject&apos;s baseline has no coverage date. Editing is unavailable.
         </p>
       ) : covered ? (
         <p className="mt-2 text-[11px] text-ink-faint">
@@ -205,7 +232,7 @@ function HistoryGroups({
   local,
   savingIds,
   selected,
-  cutoffs,
+  editWindows,
   baselineReady,
   onSave,
 }: {
@@ -213,7 +240,7 @@ function HistoryGroups({
   local: Record<string, "present" | "absent" | null>;
   savingIds: Record<string, true>;
   selected: string;
-  cutoffs: Record<string, string | null>;
+  editWindows: Record<string, EditWindow>;
   baselineReady: boolean;
   onSave: (subjectId: string, status: "present" | "absent") => void;
 }) {
@@ -229,8 +256,9 @@ function HistoryGroups({
         // Undoing = saving with nothing selected: the previous confirmed
         // state is known (server still holds it), so name the action.
         const undoing = saving && state === null && g.recorded_status != null;
-        const cutoff = cutoffs[g.subject_id];
-        const covered = typeof cutoff === "string" && selected <= cutoff;
+        const window = editWindows[g.subject_id];
+        const covered = isCovered(window, selected);
+        const blocked = window?.mode === "blocked";
         return (
           <HistoryRow
             key={g.subject_id}
@@ -239,6 +267,7 @@ function HistoryGroups({
             saving={saving}
             undoing={undoing}
             covered={covered}
+            blocked={blocked}
             baselineUnknown={!baselineReady}
             onSave={onSave}
           />
@@ -329,10 +358,20 @@ export function History() {
     [day],
   );
 
-  const cutoffs = useMemo(() => {
-    const map: Record<string, string | null> = {};
+  const editWindows = useMemo(() => {
+    const map: Record<string, EditWindow> = {};
     for (const b of baselineQuery.data?.baselines ?? []) {
-      if (b.subject_id) map[b.subject_id] = b.as_of_date;
+      if (!b.subject_id) continue;
+      // Prefer the backend's canonical window. The fallback only covers a
+      // rolling deploy where an older backend has not shipped the fields:
+      // an as_of_date is safe to interpret; a legacy NULL is not (its
+      // created_at/timezone rule lives in the backend), so fail closed.
+      const mode =
+        b.edit_mode ?? (b.as_of_date ? "inclusive" : "blocked");
+      const editableFrom =
+        b.editable_from ??
+        (b.as_of_date ? addDaysISO(b.as_of_date, 1) : null);
+      map[b.subject_id] = { mode, editableFrom };
     }
     return map;
   }, [baselineQuery.data]);
@@ -378,8 +417,7 @@ export function History() {
       // Defense in depth: the row disables this action, but a stale render
       // must never send a write the backend will reject as baseline-covered.
       if (!baselineReady) return;
-      const cutoff = cutoffs[subjectId];
-      if (typeof cutoff === "string" && selected <= cutoff) return;
+      if (isCovered(editWindows[subjectId], selected)) return;
       if (soundOn) primeAudio();
       const undoing = effectiveStatus(subjectId) === status;
       setLocal((prev) => ({ ...prev, [subjectId]: undoing ? null : status }));
@@ -402,7 +440,7 @@ export function History() {
         invalidateCacheStartingWith("upcoming-forecast");
         invalidateCache(`history-day:${selected}`);
         dayQuery.refetch();
-      } catch {
+      } catch (err) {
         // The server still holds the pre-tap state (the failed write
         // changed nothing), so dropping the local entry restores the
         // last confirmed status — for undo and mark alike.
@@ -411,9 +449,7 @@ export function History() {
           delete next[subjectId];
           return next;
         });
-        setSaveError(
-          undoing ? "Couldn't undo. Try again." : "Couldn't save attendance. Try again.",
-        );
+        setSaveError(attendanceErrorMessage(err, undoing ? "undo" : "save"));
         dayQuery.refetch();
       } finally {
         setSavingIds((prev) => {
@@ -423,7 +459,7 @@ export function History() {
         });
       }
     },
-    [selected, soundOn, dayQuery, savingIds, effectiveStatus, baselineReady, cutoffs],
+    [selected, soundOn, dayQuery, savingIds, effectiveStatus, baselineReady, editWindows],
   );
 
   const selectedRef = useRef<HTMLButtonElement | null>(null);
@@ -433,8 +469,8 @@ export function History() {
   }, [selected, days.length]);
 
   const coveredCount = groups.filter((g) => {
-    const cutoff = cutoffs[g.subject_id];
-    return typeof cutoff === "string" && selected <= cutoff;
+    const window = editWindows[g.subject_id];
+    return window?.mode !== "blocked" && isCovered(window, selected);
   }).length;
   const markedCount = groups.filter((g) => {
     const state = Object.hasOwn(local, g.subject_id)
@@ -577,7 +613,7 @@ export function History() {
                 local={local}
                 savingIds={savingIds}
                 selected={selected}
-                cutoffs={cutoffs}
+                editWindows={editWindows}
                 baselineReady={baselineReady}
                 onSave={handleSave}
               />

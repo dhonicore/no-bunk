@@ -8,6 +8,7 @@ import {
   recordAttendance,
   deleteAttendance,
   patchUser,
+  attendanceErrorMessage,
 } from "../../lib/api";
 import { cn, useTodayISO } from "../../lib/utils";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
@@ -388,7 +389,7 @@ export function Dashboard() {
           delete next[subjectId];
           return next;
         });
-        setRecordError("Couldn't save attendance. Try again.");
+        setRecordError(attendanceErrorMessage(err, "save"));
         // Resync: the server may hold a record this failed tap didn't
         // create (e.g. an earlier success whose refetch never landed).
         homeQuery.refetch();
@@ -437,7 +438,7 @@ export function Dashboard() {
           delete next[subjectId];
           return next;
         });
-        setRecordError("Couldn't undo. Try again.");
+        setRecordError(attendanceErrorMessage(err, "undo"));
         homeQuery.refetch();
       } finally {
         setUndoIds((prev) => {

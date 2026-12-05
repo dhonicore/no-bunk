@@ -283,7 +283,8 @@ def test_record_on_or_before_as_of_rejected():
             assert e.status_code == 400
             assert "already covered by your onboarding baseline" in e.detail
 
-    check(date(2026, 9, 15))  # after the cutoff → allowed
+    check(date(2026, 9, 13))  # first editable day (as_of + 1) → allowed
+    check(date(2026, 9, 15))  # later → allowed
 
 
 def test_legacy_null_as_of_blocks_only_dates_before_creation():
@@ -638,3 +639,110 @@ def test_backfill_apply_writes_cutoffs_and_queues_ambiguous_rows():
         assert result["errors"] == []
     finally:
         invalidate_semester_cache()
+
+
+# ═══════════════════════════════════════════════════════════════
+# 6. CANONICAL EDIT WINDOW — frontend and backend share one rule
+# ═══════════════════════════════════════════════════════════════
+
+
+def test_baseline_edit_window_inclusive_legacy_and_blocked():
+    from app.services.semester import baseline_covers_date, baseline_edit_window
+
+    inclusive = baseline_edit_window({
+        "subject_id": SUBJ_MATH, "as_of_date": "2026-09-12",
+    })
+    assert inclusive == {
+        "mode": "inclusive",
+        "cutoff": "2026-09-12",
+        "editable_from": "2026-09-13",
+    }
+    assert baseline_covers_date(
+        {"subject_id": SUBJ_MATH, "as_of_date": "2026-09-12"}, date(2026, 9, 12)
+    ) is True
+    assert baseline_covers_date(
+        {"subject_id": SUBJ_MATH, "as_of_date": "2026-09-12"}, date(2026, 9, 13)
+    ) is False
+
+    # 17:40 UTC = 23:10 IST on the same calendar day.
+    legacy_same_day = baseline_edit_window({
+        "subject_id": SUBJ_MATH, "as_of_date": None,
+        "created_at": "2026-09-14T17:40:32.548165+00:00",
+    })
+    assert legacy_same_day == {
+        "mode": "before_created",
+        "cutoff": "2026-09-14",
+        "editable_from": "2026-09-14",
+    }
+    assert baseline_covers_date(
+        {"subject_id": SUBJ_MATH, "as_of_date": None,
+         "created_at": "2026-09-14T17:40:32.548165+00:00"},
+        date(2026, 9, 13),
+    ) is True
+    assert baseline_covers_date(
+        {"subject_id": SUBJ_MATH, "as_of_date": None,
+         "created_at": "2026-09-14T17:40:32.548165+00:00"},
+        date(2026, 9, 14),
+    ) is False
+
+    # 20:00 UTC = 01:30 IST on the NEXT calendar day.
+    legacy_next_day = baseline_edit_window({
+        "subject_id": SUBJ_MATH, "as_of_date": None,
+        "created_at": "2026-09-14T20:00:00+00:00",
+    })
+    assert legacy_next_day["cutoff"] == "2026-09-15"
+    assert legacy_next_day["editable_from"] == "2026-09-15"
+    assert baseline_covers_date(
+        {"subject_id": SUBJ_MATH, "as_of_date": None,
+         "created_at": "2026-09-14T20:00:00+00:00"},
+        date(2026, 9, 14),
+    ) is True
+    assert baseline_covers_date(
+        {"subject_id": SUBJ_MATH, "as_of_date": None,
+         "created_at": "2026-09-14T20:00:00+00:00"},
+        date(2026, 9, 15),
+    ) is False
+
+    blocked = baseline_edit_window({
+        "subject_id": SUBJ_MATH, "as_of_date": None, "created_at": None,
+    })
+    assert blocked == {"mode": "blocked", "cutoff": None, "editable_from": None}
+    assert baseline_covers_date(
+        {"subject_id": SUBJ_MATH, "as_of_date": None, "created_at": None},
+        date(2026, 9, 15),
+    ) is True
+
+    none = baseline_edit_window(None)
+    assert none == {"mode": "none", "cutoff": None, "editable_from": None}
+    assert baseline_covers_date(None, date(2026, 9, 15)) is False
+
+
+def test_baseline_endpoint_exposes_canonical_edit_window():
+    store = _week1_store()
+    store["attendance_baselines"] = [
+        {
+            "id": "bl-math", "user_id": USER_ID, "subject_id": SUBJ_MATH,
+            "conducted": 4, "present": 3, "as_of_date": "2026-09-12",
+        },
+        {
+            "id": "bl-java", "user_id": USER_ID, "subject_id": SUBJ_JAVA,
+            "conducted": 2, "present": 2, "as_of_date": None,
+            "created_at": "2026-09-14T20:00:00+00:00",
+        },
+    ]
+    client = _client(USER_ID, _FakeDB(store))
+    try:
+        resp = client.get(
+            "/api/attendance/baseline",
+            headers={"Authorization": "Bearer x"},
+        )
+        assert resp.status_code == 200, resp.text
+        rows = {b["subject_id"]: b for b in resp.json()["baselines"]}
+        assert rows[SUBJ_MATH]["edit_mode"] == "inclusive"
+        assert rows[SUBJ_MATH]["edit_cutoff"] == "2026-09-12"
+        assert rows[SUBJ_MATH]["editable_from"] == "2026-09-13"
+        assert rows[SUBJ_JAVA]["edit_mode"] == "before_created"
+        assert rows[SUBJ_JAVA]["edit_cutoff"] == "2026-09-15"
+        assert rows[SUBJ_JAVA]["editable_from"] == "2026-09-15"
+    finally:
+        _release_client()

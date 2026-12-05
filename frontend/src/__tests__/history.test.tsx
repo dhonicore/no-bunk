@@ -13,20 +13,25 @@ import {
   recordAttendance,
   deleteAttendance,
   patchUser,
+  ApiError,
 } from '../lib/api';
 import { invalidateCache } from '../lib/useCachedQuery';
 
-vi.mock('../lib/api', () => ({
-  fetchHome: vi.fn(),
-  mapDashboardResponse: vi.fn((raw) => raw),
-  fetchTodayForecast: vi.fn(),
-  fetchSemesterForecast: vi.fn(),
-  fetchBaselines: vi.fn(),
-  fetchUpcomingForecast: vi.fn(),
-  recordAttendance: vi.fn(),
-  deleteAttendance: vi.fn(),
-  patchUser: vi.fn(),
-}));
+vi.mock('../lib/api', async () => {
+  const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api');
+  return {
+    ...actual,
+    fetchHome: vi.fn(),
+    mapDashboardResponse: vi.fn((raw) => raw),
+    fetchTodayForecast: vi.fn(),
+    fetchSemesterForecast: vi.fn(),
+    fetchBaselines: vi.fn(),
+    fetchUpcomingForecast: vi.fn(),
+    recordAttendance: vi.fn(),
+    deleteAttendance: vi.fn(),
+    patchUser: vi.fn(),
+  };
+});
 
 vi.mock('../lib/supabase', () => ({
   supabase: {
@@ -408,6 +413,116 @@ describe('attendance history', () => {
         'ddco',
         '2026-09-20',
         'present',
+      ),
+    );
+  });
+
+  it('uses the backend editable_from for a legacy baseline boundary', async () => {
+    mockDayEcho();
+    vi.mocked(fetchBaselines).mockResolvedValue({
+      baselines: [{
+        subject_id: 'ddco',
+        as_of_date: null,
+        edit_mode: 'before_created',
+        edit_cutoff: '2026-09-20',
+        editable_from: '2026-09-20',
+      }],
+    } as never);
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    const present = screen.getByRole('button', { name: 'Present DDCO' });
+    expect(present).not.toBeDisabled();
+    fireEvent.click(present);
+    await waitFor(() =>
+      expect(vi.mocked(recordAttendance)).toHaveBeenCalledWith(
+        'ddco',
+        '2026-09-20',
+        'present',
+      ),
+    );
+  });
+
+  it('disables a legacy baseline day before editable_from', async () => {
+    mockDayEcho();
+    vi.mocked(fetchBaselines).mockResolvedValue({
+      baselines: [{
+        subject_id: 'ddco',
+        as_of_date: null,
+        edit_mode: 'before_created',
+        edit_cutoff: '2026-09-20',
+        editable_from: '2026-09-20',
+      }],
+    } as never);
+    renderHistory('/history?date=2026-09-19');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    expect(screen.getByText('In baseline')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Present DDCO' })).toBeDisabled();
+    expect(vi.mocked(recordAttendance)).not.toHaveBeenCalled();
+  });
+
+  it('shows a blocked legacy baseline as unavailable', async () => {
+    mockDayEcho();
+    vi.mocked(fetchBaselines).mockResolvedValue({
+      baselines: [{
+        subject_id: 'ddco',
+        as_of_date: null,
+        edit_mode: 'blocked',
+        edit_cutoff: null,
+        editable_from: null,
+      }],
+    } as never);
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    expect(screen.getByText('Baseline incomplete')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Present DDCO' })).toBeDisabled();
+    expect(vi.mocked(recordAttendance)).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for a legacy baseline without canonical fields', async () => {
+    mockDayEcho();
+    vi.mocked(fetchBaselines).mockResolvedValue({
+      baselines: [{ subject_id: 'ddco', as_of_date: null }],
+    } as never);
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    expect(screen.getByText('Baseline incomplete')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Present DDCO' })).toBeDisabled();
+    expect(vi.mocked(recordAttendance)).not.toHaveBeenCalled();
+  });
+
+  it('shows an actionable message for an expired session', async () => {
+    vi.mocked(recordAttendance).mockRejectedValueOnce(new ApiError(401));
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present DDCO' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Your session has expired. Please sign in again.',
+      ),
+    );
+    expect(
+      screen.getByRole('button', { name: 'Present DDCO' }),
+    ).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('shows an actionable message for a conflicting write', async () => {
+    vi.mocked(recordAttendance).mockRejectedValueOnce(new ApiError(409));
+    mockDayEcho();
+    renderHistory('/history?date=2026-09-20');
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Present DDCO' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'This record changed elsewhere. Refresh and try again.',
       ),
     );
   });

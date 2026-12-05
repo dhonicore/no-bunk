@@ -414,3 +414,40 @@ def test_record_rejects_baseline_covered_date_and_accepts_after_cutoff():
         print("  OK  covered date rejected; post-cutoff date accepted")
     finally:
         _release()
+
+
+def test_home_nudge_uses_legacy_created_cutoff():
+    """Legacy NULL baselines use the same Asia/Kolkata creation-day rule."""
+    tuesday = TODAY - timedelta(days=1)
+
+    def home_with(created_at: str):
+        store = _store()
+        store["timetable_entries"].append({
+            "semester_id": SEM, "section": "A", "batch": None,
+            "day_of_week": tuesday.weekday(), "subject_id": "math",
+            "subject_name": "Math", "start_time": "09:00",
+            "end_time": "10:00", "room": "R1", "is_lab": False,
+        })
+        store["attendance_baselines"] = [{
+            "user_id": USER, "subject_id": "math", "conducted": 4,
+            "present": 3, "as_of_date": None, "created_at": created_at,
+        }]
+        client = _client(_CountingDB(store))
+        with patch("app.routes.home.today_local", return_value=TODAY):
+            return client.get("/api/home", headers={"Authorization": "Bearer x"})
+
+    try:
+        # 2026-09-23 00:00 UTC = 05:30 IST on the 23rd. Yesterday (22nd)
+        # predates creation → covered → no nudge.
+        covered = home_with("2026-09-23T00:00:00+00:00")
+        assert covered.status_code == 200, covered.text
+        assert covered.json()["pending_yesterday"] is False
+
+        # 2026-09-21 00:00 UTC = 05:30 IST on the 21st. Yesterday (22nd)
+        # is on/after creation → editable → nudge stays.
+        editable = home_with("2026-09-21T00:00:00+00:00")
+        assert editable.status_code == 200, editable.text
+        assert editable.json()["pending_yesterday"] is True
+        print("  OK  Home nudge uses legacy created_at cutoff")
+    finally:
+        _release()

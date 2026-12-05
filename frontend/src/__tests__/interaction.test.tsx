@@ -11,6 +11,7 @@ import {
   recordAttendance,
   deleteAttendance,
   patchUser,
+  ApiError,
 } from '../lib/api';
 import { useSoundEnabled, playConfirm, primeAudio, vibrateTick } from '../lib/sound';
 import { invalidateCache } from '../lib/useCachedQuery';
@@ -18,17 +19,21 @@ import { invalidateCache } from '../lib/useCachedQuery';
 // NB: vi.clearAllMocks() does not reset mockReturnValue overrides, so the
 // sound default is re-established explicitly in beforeEach below.
 
-vi.mock('../lib/api', () => ({
-  fetchHome: vi.fn(),
-  mapDashboardResponse: vi.fn((raw) => raw),
-  fetchTodayForecast: vi.fn(),
-  fetchSemesterForecast: vi.fn(),
-  fetchUpcomingForecast: vi.fn(),
-  fetchWeekTimetable: vi.fn(),
-  recordAttendance: vi.fn(),
-  deleteAttendance: vi.fn(),
-  patchUser: vi.fn(),
-}));
+vi.mock('../lib/api', async () => {
+  const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api');
+  return {
+    ...actual,
+    fetchHome: vi.fn(),
+    mapDashboardResponse: vi.fn((raw) => raw),
+    fetchTodayForecast: vi.fn(),
+    fetchSemesterForecast: vi.fn(),
+    fetchUpcomingForecast: vi.fn(),
+    fetchWeekTimetable: vi.fn(),
+    recordAttendance: vi.fn(),
+    deleteAttendance: vi.fn(),
+    patchUser: vi.fn(),
+  };
+});
 
 vi.mock('../lib/sound', () => ({
   useSoundEnabled: vi.fn(() => [false, vi.fn()]),
@@ -273,6 +278,21 @@ describe('interaction feedback', () => {
     // Failed saves stay silent and leave the unrecorded state untouched.
     expect(vi.mocked(playConfirm)).not.toHaveBeenCalled();
     expect(vi.mocked(vibrateTick)).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Present' })).toBeInTheDocument();
+  });
+
+  it('shows an actionable message for an expired session', async () => {
+    vi.mocked(recordAttendance).mockRejectedValueOnce(new ApiError(401));
+    renderWithAuth(<Dashboard />);
+
+    await waitFor(() => expect(screen.getByText('DDCO')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Absent' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Your session has expired. Please sign in again.',
+      ),
+    );
     expect(screen.getByRole('button', { name: 'Present' })).toBeInTheDocument();
   });
 

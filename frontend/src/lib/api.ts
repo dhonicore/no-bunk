@@ -75,6 +75,45 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
+/**
+ * Actionable copy for attendance mutation failures. The API client keeps
+ * the HTTP status but deliberately discards the untrusted response body;
+ * this maps the status to a message the student can act on.
+ */
+export function attendanceErrorMessage(
+  err: unknown,
+  action: "save" | "undo",
+): string {
+  if (err instanceof ApiError) {
+    switch (err.status) {
+      case 400:
+        return "This day can't be edited. Refresh and try again.";
+      case 401:
+        return "Your session has expired. Please sign in again.";
+      case 403:
+        return "You don't have permission to edit this day.";
+      case 404:
+        return "This class or day no longer exists. Refresh and try again.";
+      case 409:
+        return "This record changed elsewhere. Refresh and try again.";
+      case 429:
+        return "Too many requests. Wait a moment and try again.";
+      case 500:
+        return "Something went wrong on our end. Try again.";
+      case 502:
+      case 504:
+        return "The service is temporarily unavailable. Try again.";
+      case 503:
+        return "Attendance is temporarily unavailable. Try again.";
+      default:
+        break;
+    }
+  }
+  return action === "undo"
+    ? "Couldn't undo. Try again."
+    : "Couldn't save attendance. Try again.";
+}
+
 // ── Mapping: backend → frontend ───────────────────────────────
 
 function mapStatus(backend: string): AttendanceStatus {

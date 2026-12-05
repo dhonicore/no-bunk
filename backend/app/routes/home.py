@@ -23,6 +23,7 @@ from app.core.database import get_user_db
 from app.routes.users import ensure_user_exists
 from app.services import attendance as engine
 from app.services.semester import (
+    baseline_covers_date,
     baseline_cutoffs,
     blackout_title_for,
     compose_totals,
@@ -105,7 +106,9 @@ def get_home(
     floor, _goal, phase = resolve_targets(db, user_target, semester_id, today)
     baselines_result = baselines_future.result()
     records_result = records_future.result()
-    y_cutoffs = baseline_cutoffs(baselines_result)
+    y_baselines = {
+        b["subject_id"]: b for b in baselines_result if b.get("subject_id")
+    }
 
     status_target = float(floor)
     planning_target = float(user_target) if user_target > 0 else 85.0
@@ -352,10 +355,10 @@ def get_home(
     else:
         # A class covered by the aggregate onboarding baseline is already
         # counted; it is not "unmarked" and must not produce a nudge that
-        # History will refuse to edit.
+        # History will refuse to edit. baseline_covers_date is the same
+        # canonical rule the write path uses (legacy NULL included).
         def _covered(subject_id: str) -> bool:
-            cutoff = y_cutoffs.get(subject_id)
-            return cutoff is not None and yesterday <= cutoff
+            return baseline_covers_date(y_baselines.get(subject_id), yesterday)
 
         y_unmarked = sum(
             1

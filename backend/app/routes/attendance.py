@@ -15,7 +15,7 @@ from app.services.attendance import is_holiday, effective_day_of_week, resolve_t
 from app.services.semester import (
     SemesterContext,
     baseline_as_of_date,
-    baseline_created_date,
+    baseline_edit_window,
     load_semester_context,
     _safe_date,
 )
@@ -174,31 +174,34 @@ def _check_baseline_overlap(db, user_id: str, subject_id: str, target_date: _dat
             return
 
         row = baseline.data[0]
-        as_of = _parse_iso_date(row.get("as_of_date"))
-        if as_of is not None:
-            if target_date <= as_of:
+        window = baseline_edit_window(row)
+        mode = window["mode"]
+        if mode == "none":
+            return
+        if mode == "inclusive":
+            cutoff = _parse_iso_date(window["cutoff"])
+            if cutoff is not None and target_date <= cutoff:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Attendance for {target_date.isoformat()} is already covered by your onboarding baseline (up to {as_of.isoformat()}). Per-class edits start after that date.",
+                    detail=f"Attendance for {target_date.isoformat()} is already covered by your onboarding baseline (up to {cutoff.isoformat()}). Per-class edits start after that date.",
                 )
             return
-
-        # Legacy NULL as_of_date: no coverage date known — derive the safest
-        # bound from created_at instead of allowing everything.
-        created = baseline_created_date(row.get("created_at"))
-        if created is None:
-            raise HTTPException(
-                status_code=400,
-                detail="This subject's baseline has no coverage date (legacy data). "
-                       "It must be backfilled before attendance can be recorded for it.",
-            )
-        if target_date < created:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Attendance for {target_date.isoformat()} predates this subject's baseline "
-                       f"(created {created.isoformat()}, coverage date missing). Recording it here "
-                       "could double-count against the baseline.",
-            )
+        if mode == "before_created":
+            cutoff = _parse_iso_date(window["cutoff"])
+            if cutoff is not None and target_date < cutoff:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Attendance for {target_date.isoformat()} predates this subject's baseline "
+                           f"(created {cutoff.isoformat()}, coverage date missing). Recording it here "
+                           "could double-count against the baseline.",
+                )
+            return
+        # blocked: no as_of_date and no usable created_at.
+        raise HTTPException(
+            status_code=400,
+            detail="This subject's baseline has no coverage date (legacy data). "
+                   "It must be backfilled before attendance can be recorded for it.",
+        )
     except HTTPException:
         raise
     except Exception as e:
@@ -243,28 +246,33 @@ def _check_baseline_overlap_batched(
         row = by_subject.get(subject_id)
         if not row:
             continue
-        as_of = _parse_iso_date(row.get("as_of_date"))
-        if as_of is not None:
-            if target_date <= as_of:
+        window = baseline_edit_window(row)
+        mode = window["mode"]
+        if mode == "none":
+            continue
+        if mode == "inclusive":
+            cutoff = _parse_iso_date(window["cutoff"])
+            if cutoff is not None and target_date <= cutoff:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Attendance for {target_date.isoformat()} is already covered by your onboarding baseline (up to {as_of.isoformat()}). Per-class edits start after that date.",
+                    detail=f"Attendance for {target_date.isoformat()} is already covered by your onboarding baseline (up to {cutoff.isoformat()}). Per-class edits start after that date.",
                 )
             continue
-        created = baseline_created_date(row.get("created_at"))
-        if created is None:
-            raise HTTPException(
-                status_code=400,
-                detail="This subject's baseline has no coverage date (legacy data). "
-                       "It must be backfilled before attendance can be recorded for it.",
-            )
-        if target_date < created:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Attendance for {target_date.isoformat()} predates this subject's baseline "
-                       f"(created {created.isoformat()}, coverage date missing). Recording it here "
-                       "could double-count against the baseline.",
-            )
+        if mode == "before_created":
+            cutoff = _parse_iso_date(window["cutoff"])
+            if cutoff is not None and target_date < cutoff:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Attendance for {target_date.isoformat()} predates this subject's baseline "
+                           f"(created {cutoff.isoformat()}, coverage date missing). Recording it here "
+                           "could double-count against the baseline.",
+                )
+            continue
+        raise HTTPException(
+            status_code=400,
+            detail="This subject's baseline has no coverage date (legacy data). "
+                   "It must be backfilled before attendance can be recorded for it.",
+        )
 
 
 # ─── Baselines ───────────────────────────────────────────────
@@ -425,6 +433,12 @@ def get_baselines(
     for b in baselines:
         subj = subject_map.get(b.get("subject_id"), {})
         b["subjects"] = {"name": subj.get("name"), "is_lab": subj.get("is_lab", False)}
+        # Canonical edit boundary: the frontend must not re-derive the
+        # legacy NULL / created_at / timezone rules in React.
+        window = baseline_edit_window(b)
+        b["edit_mode"] = window["mode"]
+        b["edit_cutoff"] = window["cutoff"]
+        b["editable_from"] = window["editable_from"]
     return {"baselines": baselines}
 
 
