@@ -189,6 +189,11 @@ class _FakeTable:
         self.insert_rows = rows if isinstance(rows, list) else [rows]
         return self
 
+    def upsert(self, rows, on_conflict=None):
+        self.upsert_rows = rows if isinstance(rows, list) else [rows]
+        self.on_conflict = on_conflict
+        return self
+
     def update(self, data):
         self.updates = data
         return self
@@ -202,6 +207,21 @@ class _FakeTable:
 
     def execute(self):
         rows = self.db.store.setdefault(self.name, [])
+        upsert_rows = getattr(self, "upsert_rows", None)
+        if upsert_rows is not None:
+            keys = [k.strip() for k in (getattr(self, "on_conflict", "") or "").split(",") if k.strip()]
+            for row in upsert_rows:
+                match = next(
+                    (r for r in rows if keys and all(r.get(k) == row.get(k) for k in keys)),
+                    None,
+                )
+                if match is not None:
+                    match.update(row)
+                else:
+                    new_row = dict(row)
+                    new_row.setdefault("id", f"fake-{len(rows)}")
+                    rows.append(new_row)
+            return SimpleNamespace(data=[dict(r) for r in upsert_rows])
         if self.insert_rows is not None:
             # Optional hook: simulate a concurrent INSERT that won the race.
             if self.db.conflict_on == self.name:

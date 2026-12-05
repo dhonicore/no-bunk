@@ -61,9 +61,17 @@ async function fetchProfileWithToken(
   userId: string,
   token: string,
 ): Promise<User> {
-  const res = await fetch(`${API_BASE}/api/users/me`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/api/users/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (res.status === 404) {
     return { id: userId, name: "", email: "", section: "", batch: "", onboarded: false, attendance_target: 85 };

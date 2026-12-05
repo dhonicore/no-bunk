@@ -64,6 +64,11 @@ class _CountingTable:
         self._insert_rows = rows if isinstance(rows, list) else [rows]
         return self
 
+    def upsert(self, rows, on_conflict=None):
+        self._upsert_rows = rows if isinstance(rows, list) else [rows]
+        self._on_conflict = on_conflict
+        return self
+
     def update(self, data):
         self._updates = data
         return self
@@ -89,6 +94,21 @@ class _CountingTable:
     def execute(self):
         self._db.calls.append(self._table)
         rows = self._db.store.setdefault(self._table, [])
+        upsert_rows = getattr(self, "_upsert_rows", None)
+        if upsert_rows is not None:
+            keys = [k.strip() for k in (getattr(self, "_on_conflict", "") or "").split(",") if k.strip()]
+            for row in upsert_rows:
+                match = next(
+                    (r for r in rows if keys and all(r.get(k) == row.get(k) for k in keys)),
+                    None,
+                )
+                if match is not None:
+                    match.update(row)
+                else:
+                    new_row = dict(row)
+                    new_row.setdefault("id", f"fake-{len(rows)}")
+                    rows.append(new_row)
+            return SimpleNamespace(data=[dict(r) for r in upsert_rows])
         if self._insert_rows is not None:
             for r in self._insert_rows:
                 r.setdefault("id", f"fake-{len(rows)}")

@@ -324,6 +324,30 @@ def test_cross_user_isolation(user_factory, db):
         client_b.close()
 
 
+def test_bulk_writes_are_idempotent(user_factory, db):
+    user_id, _headers, client = user_factory()
+    try:
+        insert_baseline(db, user_id, MATH_ID, 10, 9, BASELINE_CUTOFF)
+        payload = {"records": [
+            {"subject_id": MATH_ID, "date": PAST_MONDAY, "status": "present"},
+            {"subject_id": JAVA_ID, "date": PAST_MONDAY, "status": "absent"},
+        ]}
+        first = client.post("/api/attendance/record/bulk", json=payload)
+        assert first.status_code == 200, first.text
+        second = client.post("/api/attendance/record/bulk", json=payload)
+        assert second.status_code == 200, second.text
+        assert second.json()["created"] == 0
+        assert second.json()["updated"] == 2
+
+        rows = client.get("/api/attendance/records").json()["records"]
+        assert len(rows) == 2
+        assert _subject(_dashboard(client), MATH_ID)["total_conducted"] == 11
+        assert _subject(_dashboard(client), JAVA_ID)["total_conducted"] == 2
+    finally:
+        delete_records(db, user_id)
+        client.close()
+
+
 def test_schema_compatibility(db):
     with db.cursor() as cur:
         cur.execute(

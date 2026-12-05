@@ -24,6 +24,14 @@ import { getAccessToken } from "./auth";
 // In production, set VITE_API_BASE to the backend URL.
 const API_BASE = import.meta.env.VITE_API_BASE ?? (import.meta.env.PROD ? "https://nobunk-v2.onrender.com" : "");
 
+// Bounded client deadline. The backend's own request budget is 20 s; the
+// browser gives up slightly earlier so the UI can show an actionable error
+// instead of waiting for a platform gateway timeout.
+const API_TIMEOUT_MS = Number(import.meta.env.VITE_API_TIMEOUT_MS ?? 15000);
+const GET_RETRY_ATTEMPTS = 3;
+const RETRY_BASE_MS = 300;
+const RETRY_MAX_MS = 5000;
+
 // Backend error bodies can contain internal details (DB errors, tracebacks,
 // hostnames). Never surface them in the UI or in logs — map the HTTP status to
 // fixed, generic copy instead. The status is kept so callers can branch on it.
@@ -47,13 +55,85 @@ function genericMessage(status: number): string {
   );
 }
 
+export interface ApiErrorOptions {
+  /** The write may have committed even though no usable response arrived. */
+  ambiguous?: boolean;
+  /** Server-requested delay before a retry, in milliseconds. */
+  retryAfterMs?: number;
+}
+
 export class ApiError extends Error {
   status: number;
+  ambiguous: boolean;
+  retryAfterMs: number | null;
   // `_body` is accepted for backwards compatibility but intentionally ignored.
-  constructor(status: number, _body?: string) {
+  constructor(status: number, options?: string | ApiErrorOptions) {
     super(`API ${status}: ${genericMessage(status)}`);
     this.name = "ApiError";
     this.status = status;
+    const opts = typeof options === "object" && options !== null ? options : {};
+    this.ambiguous = opts.ambiguous === true;
+    this.retryAfterMs = opts.retryAfterMs ?? null;
+  }
+}
+
+function isMutation(init?: RequestInit): boolean {
+  const method = (init?.method ?? "GET").toUpperCase();
+  return method !== "GET" && method !== "HEAD";
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+function isAmbiguousStatus(status: number): boolean {
+  // A gateway/upstream failure or a 5xx can arrive after the write committed.
+  // 4xx responses are definite rejections and are never ambiguous.
+  return status === 408 || status >= 500;
+}
+
+function retryAfterMs(res: Response): number | null {
+  const raw = res.headers.get("Retry-After");
+  if (!raw) return null;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(RETRY_MAX_MS, seconds * 1000);
+  }
+  const date = Date.parse(raw);
+  if (Number.isFinite(date)) {
+    return Math.min(RETRY_MAX_MS, Math.max(0, date - Date.now()));
+  }
+  return null;
+}
+
+function backoffMs(attempt: number): number {
+  const base = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * Math.pow(2, attempt));
+  // Full jitter: avoids synchronized retries from many tabs.
+  return base + Math.floor(Math.random() * RETRY_BASE_MS);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const external = init.signal;
+  const onExternalAbort = () => controller.abort();
+  if (external) {
+    if (external.aborted) controller.abort();
+    else external.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    external?.removeEventListener("abort", onExternalAbort);
   }
 }
 
@@ -66,13 +146,53 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
-  if (!res.ok) {
+  const mutation = isMutation(init);
+  const maxAttempts = mutation ? 1 : GET_RETRY_ATTEMPTS;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(
+        `${API_BASE}${path}`,
+        { ...init, headers },
+        API_TIMEOUT_MS,
+      );
+    } catch (err) {
+      lastError = err;
+      if (mutation) {
+        // The request may have reached the server before the deadline or
+        // connection failure. Never replay a write; let the caller reconcile.
+        throw new ApiError(0, { ambiguous: true });
+      }
+      if (attempt + 1 < maxAttempts) {
+        await sleep(backoffMs(attempt));
+        continue;
+      }
+      throw new ApiError(0);
+    }
+
+    if (res.ok) {
+      return res.json();
+    }
+
+    const retryAfter = retryAfterMs(res);
+    if (!mutation && isRetryableStatus(res.status) && attempt + 1 < maxAttempts) {
+      await sleep(retryAfter ?? backoffMs(attempt));
+      continue;
+    }
+
     // Deliberately do not read res.text(): raw backend bodies are untrusted
     // and must never reach the UI or console.
-    throw new ApiError(res.status);
+    throw new ApiError(res.status, {
+      ambiguous: mutation && isAmbiguousStatus(res.status),
+      retryAfterMs: retryAfter ?? undefined,
+    });
   }
-  return res.json();
+
+  // Unreachable for GET (the loop either returns or throws), but keeps the
+  // type checker honest.
+  throw lastError instanceof ApiError ? lastError : new ApiError(0);
 }
 
 /**
@@ -85,6 +205,9 @@ export function attendanceErrorMessage(
   action: "save" | "undo",
 ): string {
   if (err instanceof ApiError) {
+    if (err.ambiguous) {
+      return "We couldn't confirm that change. Refreshing the latest state…";
+    }
     switch (err.status) {
       case 400:
         return "This day can't be edited. Refresh and try again.";

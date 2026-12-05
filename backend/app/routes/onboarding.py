@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
 from app.core.errors import DependencyError
+from app.core import db_ops
 from app.core.auth import get_current_user_id, get_auth_claims
 from app.routes.users import ensure_user_exists
 from app.models.user import CohortUpdate
@@ -60,11 +61,14 @@ def set_cohort(
         )
 
     try:
-        result = (
-            db.table("users")
-            .update({"section": payload.section, "batch": payload.batch})
-            .eq("id", user_id)
-            .execute()
+        result = db_ops.write(
+            "save cohort",
+            lambda: (
+                db.table("users")
+                .update({"section": payload.section, "batch": payload.batch})
+                .eq("id", user_id)
+                .execute()
+            ),
         )
     except DependencyError:
         raise

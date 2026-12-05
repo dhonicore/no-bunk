@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     # Total request budget advertised to clients (seconds). The frontend
     # uses a slightly larger AbortController deadline.
     request_timeout_seconds: float = 20.0
+    request_deadline_seconds: float = 20.0
     # Observability (both optional; empty = disabled, no crash in tests).
     # SENTRY_DSN enables server error reporting (free tier). SERVER_TIMING
     # adds a `Server-Timing` response header with total request time, which

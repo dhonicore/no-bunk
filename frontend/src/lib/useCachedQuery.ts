@@ -20,6 +20,24 @@ const STALE_MS = 300_000; // 5 minutes — attendance changes infrequently
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 1000;
 
+/**
+ * Retry only failures that can plausibly succeed on a second attempt.
+ * Authentication, authorization and validation failures are definitive.
+ */
+function isRetryableQueryError(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status !== "number") return true; // network/unknown
+  return status === 0 || status === 408 || status === 429 || status >= 500;
+}
+
+function retryDelayMs(err: unknown, attempt: number): number {
+  const requested = (err as { retryAfterMs?: unknown } | null)?.retryAfterMs;
+  if (typeof requested === "number" && requested >= 0) return requested;
+  const base = RETRY_DELAY_MS * Math.pow(2, attempt - 1);
+  // Jitter avoids synchronized retries across tabs.
+  return base + Math.floor(Math.random() * 250);
+}
+
 const cache = new Map<string, CacheEntry<unknown>>();
 const inflight = new Map<string, Promise<FetchResult<unknown>>>();
 
@@ -221,10 +239,9 @@ export function useCachedQuery<T>(
         .catch((err) => {
           if (!isCurrent()) return;
           const attempt = retryCountRef.current + 1;
-          if (attempt < MAX_RETRIES) {
+          if (attempt < MAX_RETRIES && isRetryableQueryError(err)) {
             retryCountRef.current = attempt;
-            // Exponential backoff: 1s, 2s, 4s
-            const delay = RETRY_DELAY_MS * Math.pow(2, attempt - 1);
+            const delay = retryDelayMs(err, attempt);
             retryTimerRef.current = setTimeout(() => {
               retryTimerRef.current = null;
               void runFetch(true, true);

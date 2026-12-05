@@ -10,6 +10,7 @@ from app.core.auth import get_current_user_id
 from app.core.config import get_settings
 from app.core.error_handling import UnhandledExceptionMiddleware
 from app.core.errors import DependencyError
+from app.core.deadline import RequestDeadlineMiddleware
 from app.core.http_security import SecurityHeadersApp, ServerTimingMiddleware
 from app.core.ratelimit import RateLimitMiddleware
 from app.core.schema import get_schema_status
@@ -79,6 +80,10 @@ def create_app() -> FastAPI:
     # UnhandledExceptionMiddleware sits inside CORS so its JSON 500 is also
     # decorated; otherwise browsers report a CORS failure instead of a 500.
     app.add_middleware(RateLimitMiddleware, settings=settings)
+    app.add_middleware(
+        RequestDeadlineMiddleware,
+        timeout_seconds=settings.request_deadline_seconds,
+    )
     app.add_middleware(UnhandledExceptionMiddleware)
     app.add_middleware(
         CORSMiddleware,

@@ -689,11 +689,14 @@ def mark_record(
 
     # 6. Upsert record
     if existing_rows:
-        result = (
-            db.table("attendance_records")
-            .update({"status": record.status.value, "session_count": session_count})
-            .eq("id", existing_rows[0]["id"])
-            .execute()
+        result = db_ops.write(
+            "update attendance record",
+            lambda: (
+                db.table("attendance_records")
+                .update({"status": record.status.value, "session_count": session_count})
+                .eq("id", existing_rows[0]["id"])
+                .execute()
+            ),
         )
     else:
         row = {
@@ -704,7 +707,10 @@ def mark_record(
             "session_count": session_count,
         }
         try:
-            result = _insert_record(db, row, record.session_index)
+            result = db_ops.write(
+                "insert attendance record",
+                lambda: _insert_record(db, row, record.session_index),
+            )
         except Exception as exc:
             if not _is_unique_violation(exc):
                 raise
@@ -834,57 +840,53 @@ def mark_records_bulk(
         new_keys.append((r.subject_id, r.date))
     _check_baseline_overlap_batched(db, user_id, new_keys)
 
-    # Batch upsert: separate into inserts and updates
-    updates = []
-    inserts = []
+    # One idempotent upsert for the whole batch. The natural key makes a
+    # retried request (or a concurrent duplicate) update the same row instead
+    # of inserting a second one. This also removes the previous per-row
+    # UPDATE loop (N+1) and makes partial batch failures atomic at the
+    # statement level.
+    rows_by_key: dict[tuple[str, str, int], dict] = {}
     created = 0
     updated = 0
-
-    # Track keys we've already queued for insert in this batch
-    seen_keys = {}
-
     for r in payload.records:
         key = (r.subject_id, r.date.isoformat(), r.session_index)
-        existing_id = existing_map.get(key)
-
-        if existing_id:
-            updates.append({
-                "id": existing_id,
-                "status": r.status.value,
-                "session_count": session_counts[key],
-            })
+        if key in rows_by_key:
+            rows_by_key[key].update(
+                status=r.status.value,
+                session_count=session_counts[key],
+            )
             updated += 1
-        elif key in seen_keys:
-            # Duplicate within the same batch: update the earlier insert
-            prev_idx = seen_keys[key]
-            inserts[prev_idx] = {
-                **inserts[prev_idx],
-                "status": r.status.value,
-                "session_count": session_counts[key],
-            }
+            continue
+        row = {
+            "user_id": user_id,
+            "subject_id": r.subject_id,
+            "date": r.date.isoformat(),
+            "status": r.status.value,
+            "session_count": session_counts[key],
+        }
+        if supports_slots:
+            row["session_index"] = r.session_index
+        rows_by_key[key] = row
+        if key in existing_map:
             updated += 1
         else:
-            seen_keys[key] = len(inserts)
-            row = {
-                "user_id": user_id,
-                "subject_id": r.subject_id,
-                "date": r.date.isoformat(),
-                "status": r.status.value,
-                "session_count": session_counts[key],
-            }
-            if supports_slots:
-                row["session_index"] = r.session_index
-            inserts.append(row)
             created += 1
 
-    # Execute batched DB operations
-    for u in updates:
-        db.table("attendance_records").update(
-            {"status": u["status"], "session_count": u["session_count"]}
-        ).eq("id", u["id"]).execute()
-
-    if inserts:
-        db.table("attendance_records").insert(inserts).execute()
+    rows = list(rows_by_key.values())
+    if rows:
+        on_conflict = (
+            "user_id,subject_id,date,session_index"
+            if supports_slots
+            else "user_id,subject_id,date"
+        )
+        db_ops.write(
+            "upsert attendance records",
+            lambda: (
+                db.table("attendance_records")
+                .upsert(rows, on_conflict=on_conflict)
+                .execute()
+            ),
+        )
 
     return {"message": "records marked", "created": created, "updated": updated}
 
@@ -934,8 +936,9 @@ def delete_record(
         raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
 
     # 5. Delete scoped to the authenticated user (one slot; default 0 = aggregate)
-    result = _delete_record_row(
-        db, user_id, subject_id, target_date, session_index
+    result = db_ops.write(
+        "delete attendance record",
+        lambda: _delete_record_row(db, user_id, subject_id, target_date, session_index),
     )
 
     deleted_rows = result.data or []

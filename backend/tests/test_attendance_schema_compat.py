@@ -63,6 +63,12 @@ class _Pre013Table(_FakeTable):
             raise _missing_column_error()
         return super().insert(rows)
 
+    def upsert(self, rows, on_conflict=None):
+        rows = rows if isinstance(rows, list) else [rows]
+        if any("session_index" in row for row in rows):
+            raise _missing_column_error()
+        return super().upsert(rows, on_conflict=on_conflict)
+
     def delete(self):
         self._deleting = True
         return self
