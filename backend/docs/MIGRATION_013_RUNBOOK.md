@@ -221,20 +221,20 @@ The four active corrections align the stored weight with the schedule.
 
 | User | Target | Metric | Before | After | Delta |
 |---|---:|---|---:|---:|---:|
-| User I | 75 | Overall conducted / present | 79 / 58 | 81 / 59 | +2 / +1 |
-| User I | 75 | Overall percentage | 73.4% | 72.8% | −0.6 pp |
-| User I | 75 | Overall safe bunks | 0 | 0 | 0 |
-| User I | 75 | Java conducted / present | 9 / 6 | 11 / 7 | +2 / +1 |
-| User I | 75 | Java percentage | 66.7% | 63.6% | −3.1 pp |
-| User I | 75 | Java below target | yes | yes | — |
-| User J | 85 | Overall conducted / present | 61 / 58 | 63 / 59 | +2 / +1 |
-| User J | 85 | Overall percentage | 95.1% | 93.7% | −1.4 pp |
-| User J | 85 | Overall safe bunks | 7 | 6 | −1 |
-| User J | 85 | Java conducted / present | 8 / 7 | 10 / 8 | +2 / +1 |
-| User J | 85 | Java percentage | 87.5% | 80.0% | −7.5 pp |
-| User J | 85 | Java below target | no | **yes** | status change |
+| Affected user 1 | 75 | Overall conducted / present | 79 / 58 | 81 / 59 | +2 / +1 |
+| Affected user 1 | 75 | Overall percentage | 73.4% | 72.8% | −0.6 pp |
+| Affected user 1 | 75 | Overall safe bunks | 0 | 0 | 0 |
+| Affected user 1 | 75 | Java conducted / present | 9 / 6 | 11 / 7 | +2 / +1 |
+| Affected user 1 | 75 | Java percentage | 66.7% | 63.6% | −3.1 pp |
+| Affected user 1 | 75 | Java below target | yes | yes | — |
+| Affected user 2 | 85 | Overall conducted / present | 61 / 58 | 63 / 59 | +2 / +1 |
+| Affected user 2 | 85 | Overall percentage | 95.1% | 93.7% | −1.4 pp |
+| Affected user 2 | 85 | Overall safe bunks | 7 | 6 | −1 |
+| Affected user 2 | 85 | Java conducted / present | 8 / 7 | 10 / 8 | +2 / +1 |
+| Affected user 2 | 85 | Java percentage | 87.5% | 80.0% | −7.5 pp |
+| Affected user 2 | 85 | Java below target | no | **yes** | status change |
 
-The labels are sanitized. The correction is more accurate but changes User J's
+The labels are sanitized. The correction is more accurate but changes affected user 2's
 Java subject from above-target to below-target; operator approval is required.
 
 ### Remediation and rehearsal
@@ -270,6 +270,28 @@ mode) passed:
 | Rollback | original totals restored; 21/5 audit failures return |
 | Re-apply after rollback | audit clean again |
 | Changed users | exactly 2; +4 conducted, +2 present |
+
+### Backup retention and locking
+
+- The workflow creates a fresh `pg_dump` of the `public` schema and restores
+  it into an isolated PostgreSQL service before applying anything. The dump
+  is retained on the ephemeral runner through the migration and verification
+  steps and is deleted at the end. It is **never uploaded to GitHub**.
+- The runner dump is a verification backup, not a durable production backup.
+  Before approving apply, confirm that Supabase PITR or a scheduled backup is
+  available and retained for the full migration/verification window. If that
+  cannot be verified, do not apply.
+- The workflow uses `concurrency: production-migration` (no overlapping runs)
+  and sets `lock_timeout = 10s` / `statement_timeout = 60s` for 013, 014 and
+  the remediation. A lock conflict aborts the transaction rather than waiting
+  indefinitely.
+- The remediation archives deleted rows and old session counts in the
+  non-public `remediation` schema. The emergency rollback requires a
+  superuser connection because it bypasses the 014 triggers; the preferred
+  rollback is restoring the verified backup.
+- The `production-database` environment has a branch policy but no required
+  reviewer. The explicit `APPLY_013_014_AND_REMEDIATION` confirmation is the
+  operator approval control; do not share or automate it.
 
 ### Operator sequence
 
