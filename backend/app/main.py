@@ -7,6 +7,7 @@ from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
 from app.build_info import APP_VERSION, BUILD_SHA
 from app.core.auth import get_current_user_id
 from app.core.config import get_settings
+from app.core.error_handling import UnhandledExceptionMiddleware
 from app.core.http_security import SecurityHeadersApp, ServerTimingMiddleware
 from app.core.ratelimit import RateLimitMiddleware
 
@@ -71,7 +72,10 @@ def create_app() -> FastAPI:
 
     # Middleware added last is outermost. CORS must wrap the throttler so 429
     # responses still carry the correct CORS headers for browser clients.
+    # UnhandledExceptionMiddleware sits inside CORS so its JSON 500 is also
+    # decorated; otherwise browsers report a CORS failure instead of a 500.
     app.add_middleware(RateLimitMiddleware, settings=settings)
+    app.add_middleware(UnhandledExceptionMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,

@@ -1,5 +1,7 @@
 import logging
+import threading
 from datetime import date as _date
+from types import SimpleNamespace
 from fastapi import APIRouter, HTTPException, Depends, Request
 from supabase import Client
 from app.core.database import get_user_db
@@ -36,6 +38,156 @@ def _validate_user(db, user_id: str, claims: dict | None = None) -> dict:
 def _is_unique_violation(error: Exception) -> bool:
     """Postgres 23505 — the unique key on this INSERT is (user, subject, date, session_index)."""
     return getattr(error, "code", None) == "23505" or "23505" in str(error)
+
+
+# ─── Schema compatibility: migration 013 is not always applied ─────────
+#
+# The aggregate write path (session_index = 0) does not need the slot
+# column: pre-013 databases already have the (user, subject, date) unique
+# key and the session_count column from 010. Production can therefore keep
+# marking attendance while 013 is pending. Per-slot writes (session_index
+# > 0) genuinely need the new column and fail closed with 503 instead of
+# silently collapsing two sessions into one row.
+#
+# The capability is detected once per process. A missing column is a
+# deployment signal, not a user error: log it clearly and keep the
+# aggregate path working. Apply migrations/013_record_session_index.sql to
+# enable per-slot records.
+_session_index_capability: bool | None = None
+_session_index_lock = threading.Lock()
+
+
+def reset_session_index_capability() -> None:
+    """Test/deploy helper: forget the cached schema capability."""
+    global _session_index_capability
+    with _session_index_lock:
+        _session_index_capability = None
+
+
+def _is_missing_session_index_error(error: Exception) -> bool:
+    """True for PostgREST 42703 specifically about attendance_records.session_index."""
+    code = getattr(error, "code", None)
+    text = f"{getattr(error, 'message', '')} {error}".lower()
+    return code == "42703" and "session_index" in text
+
+
+def _session_index_supported() -> bool:
+    """Whether the slot column is known to exist.
+
+    ``None`` means "not learned yet": the next real query tries the slot
+    column first and falls back on 42703. This avoids a separate probe
+    query on every cold process and lets the actual operation teach us the
+    schema.
+    """
+    return _session_index_capability is not False
+
+
+def _mark_session_index_unavailable() -> None:
+    global _session_index_capability
+    with _session_index_lock:
+        if _session_index_capability is not False:
+            _session_index_capability = False
+            logger.warning(
+                "attendance_records.session_index is missing; using the legacy "
+                "aggregate key. Apply migrations/013_record_session_index.sql to "
+                "enable per-slot attendance."
+            )
+
+
+def _legacy_record_columns() -> str:
+    return "id, user_id, subject_id, date, status, session_count, created_at"
+
+
+def _find_existing_record(
+    db, user_id: str, subject_id: str, target_date: _date, session_index: int
+) -> list[dict]:
+    """Read the row for this key, tolerating a pre-013 schema.
+
+    On a pre-013 database there is only one row per (user, subject, date),
+    so the aggregate lookup is exact. On a post-013 database the slot
+    discriminator is part of the key.
+    """
+    if _session_index_supported():
+        try:
+            result = (
+                db.table("attendance_records")
+                .select("id, user_id, subject_id, date, session_index, status, session_count, created_at")
+                .eq("user_id", user_id)
+                .eq("subject_id", subject_id)
+                .eq("date", target_date.isoformat())
+                .eq("session_index", session_index)
+                .execute()
+            )
+            return result.data or []
+        except Exception as exc:
+            if not _is_missing_session_index_error(exc):
+                raise
+            _mark_session_index_unavailable()
+
+    result = (
+        db.table("attendance_records")
+        .select(_legacy_record_columns())
+        .eq("user_id", user_id)
+        .eq("subject_id", subject_id)
+        .eq("date", target_date.isoformat())
+        .execute()
+    )
+    return result.data or []
+
+
+def _insert_record(db, row: dict, session_index: int):
+    """Insert one record, omitting session_index on a pre-013 database."""
+    if _session_index_supported():
+        try:
+            return (
+                db.table("attendance_records")
+                .insert({**row, "session_index": session_index})
+                .execute()
+            )
+        except Exception as exc:
+            if not _is_missing_session_index_error(exc):
+                raise
+            _mark_session_index_unavailable()
+    return db.table("attendance_records").insert(row).execute()
+
+
+def _delete_record_row(
+    db, user_id: str, subject_id: str, target_date: _date, session_index: int
+):
+    """Delete one record, tolerating a pre-013 schema for the aggregate row."""
+    if session_index > 0 and not _session_index_supported():
+        raise HTTPException(
+            status_code=503,
+            detail="Per-session attendance is unavailable until the database migration is applied.",
+        )
+    if _session_index_supported():
+        try:
+            return (
+                db.table("attendance_records")
+                .delete()
+                .eq("user_id", user_id)
+                .eq("subject_id", subject_id)
+                .eq("date", target_date.isoformat())
+                .eq("session_index", session_index)
+                .execute()
+            )
+        except Exception as exc:
+            if not _is_missing_session_index_error(exc):
+                raise
+            _mark_session_index_unavailable()
+            if session_index > 0:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Per-session attendance is unavailable until the database migration is applied.",
+                )
+    return (
+        db.table("attendance_records")
+        .delete()
+        .eq("user_id", user_id)
+        .eq("subject_id", subject_id)
+        .eq("date", target_date.isoformat())
+        .execute()
+    )
 
 
 def _parse_iso_date(value) -> _date | None:
@@ -492,57 +644,58 @@ def mark_record(
     # Slot rows cover exactly one session; the aggregate covers the day.
     session_count = 1 if record.session_index > 0 else aggregate_count
 
+    # Per-slot rows need migration 013. The aggregate path (the only one
+    # the current UI uses) works on both schemas.
+    if record.session_index > 0 and not _session_index_supported():
+        raise HTTPException(
+            status_code=503,
+            detail="Per-session attendance is unavailable until the database migration is applied.",
+        )
+
     # 4. Check if record already exists (upsert by user + subject + date + slot)
-    existing = (
-        db.table("attendance_records")
-        .select("id")
-        .eq("user_id", user_id)
-        .eq("subject_id", record.subject_id)
-        .eq("date", record.date.isoformat())
-        .eq("session_index", record.session_index)
-        .execute()
+    existing_rows = _find_existing_record(
+        db, user_id, record.subject_id, record.date, record.session_index
     )
+    if record.session_index > 0 and not _session_index_supported():
+        raise HTTPException(
+            status_code=503,
+            detail="Per-session attendance is unavailable until the database migration is applied.",
+        )
 
     # 5. Baseline overlap check — only for NEW records (INSERT).
     # Updating an existing record does not change conducted count,
     # so it cannot double-count against the baseline.
-    if not existing.data:
+    if not existing_rows:
         _check_baseline_overlap(db, user_id, record.subject_id, record.date)
 
     # 6. Upsert record
-    if existing.data:
+    if existing_rows:
         result = (
             db.table("attendance_records")
             .update({"status": record.status.value, "session_count": session_count})
-            .eq("id", existing.data[0]["id"])
+            .eq("id", existing_rows[0]["id"])
             .execute()
         )
     else:
+        row = {
+            "user_id": user_id,
+            "subject_id": record.subject_id,
+            "date": record.date.isoformat(),
+            "status": record.status.value,
+            "session_count": session_count,
+        }
         try:
-            result = db.table("attendance_records").insert({
-                "user_id": user_id,
-                "subject_id": record.subject_id,
-                "date": record.date.isoformat(),
-                "session_index": record.session_index,
-                "status": record.status.value,
-                "session_count": session_count,
-            }).execute()
+            result = _insert_record(db, row, record.session_index)
         except Exception as exc:
             if not _is_unique_violation(exc):
                 raise
             # Two concurrent marks for the same key: the loser must not
             # become a 500. Re-read the winning row and return it — an upsert
             # from the caller's point of view.
-            result = (
-                db.table("attendance_records")
-                .select("id, user_id, subject_id, date, session_index, status, session_count, created_at")
-                .eq("user_id", user_id)
-                .eq("subject_id", record.subject_id)
-                .eq("date", record.date.isoformat())
-                .eq("session_index", record.session_index)
-                .execute()
+            winning_rows = _find_existing_record(
+                db, user_id, record.subject_id, record.date, record.session_index
             )
-            if not result.data:
+            if not winning_rows:
                 logger.warning(
                     "attendance insert race for user=%s subject=%s date=%s: "
                     "winning row not visible on re-read",
@@ -552,8 +705,12 @@ def mark_record(
                     status_code=409,
                     detail="This attendance record was changed by another request. Please retry.",
                 )
+            result = SimpleNamespace(data=winning_rows)
 
-    return {"message": "record marked", "data": result.data[0]}
+    data = result.data[0] if result.data else {}
+    # Keep the response shape stable for clients/tests on a pre-013 schema.
+    data.setdefault("session_index", record.session_index)
+    return {"message": "record marked", "data": data}
 
 
 @router.post("/record/bulk")
@@ -590,15 +747,47 @@ def mark_records_bulk(
             1 if r.session_index > 0 else aggregate
         )
 
+    # Per-slot rows need migration 013; aggregate-only batches work on both.
+    has_slots = any(r.session_index > 0 for r in payload.records)
+    supports_slots = _session_index_supported()
+    if has_slots and not supports_slots:
+        raise HTTPException(
+            status_code=503,
+            detail="Per-session attendance is unavailable until the database migration is applied.",
+        )
+
     # Batch-fetch existing records for this user in one query instead of N queries
     dates = [r.date.isoformat() for r in payload.records]
-    existing_records = (
-        db.table("attendance_records")
-        .select("id, subject_id, date, session_index")
-        .eq("user_id", user_id)
-        .in_("date", dates)
-        .execute()
-    ).data or []
+    existing_records = None
+    if supports_slots:
+        try:
+            existing_records = (
+                db.table("attendance_records")
+                .select("id, subject_id, date, session_index")
+                .eq("user_id", user_id)
+                .in_("date", dates)
+                .execute()
+            ).data or []
+        except Exception as exc:
+            if not _is_missing_session_index_error(exc):
+                raise
+            _mark_session_index_unavailable()
+            supports_slots = False
+            if has_slots:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Per-session attendance is unavailable until the database migration is applied.",
+                )
+    if existing_records is None:
+        existing_records = (
+            db.table("attendance_records")
+            .select("id, subject_id, date")
+            .eq("user_id", user_id)
+            .in_("date", dates)
+            .execute()
+        ).data or []
+        for rec in existing_records:
+            rec["session_index"] = 0
 
     existing_map = {
         (rec["subject_id"], rec["date"], int(rec.get("session_index", 0) or 0)): rec["id"]
@@ -657,14 +846,16 @@ def mark_records_bulk(
             updated += 1
         else:
             seen_keys[key] = len(inserts)
-            inserts.append({
+            row = {
                 "user_id": user_id,
                 "subject_id": r.subject_id,
                 "date": r.date.isoformat(),
-                "session_index": r.session_index,
                 "status": r.status.value,
                 "session_count": session_counts[key],
-            })
+            }
+            if supports_slots:
+                row["session_index"] = r.session_index
+            inserts.append(row)
             created += 1
 
     # Execute batched DB operations
@@ -724,14 +915,8 @@ def delete_record(
         raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
 
     # 5. Delete scoped to the authenticated user (one slot; default 0 = aggregate)
-    result = (
-        db.table("attendance_records")
-        .delete()
-        .eq("user_id", user_id)
-        .eq("subject_id", subject_id)
-        .eq("date", target_date.isoformat())
-        .eq("session_index", session_index)
-        .execute()
+    result = _delete_record_row(
+        db, user_id, subject_id, target_date, session_index
     )
 
     deleted_rows = result.data or []
@@ -747,15 +932,35 @@ def get_records(
     db: Client = Depends(get_user_db),
     subject_id: str | None = None,
 ):
-    query = (
-        db.table("attendance_records")
-        .select("id, user_id, subject_id, date, session_index, status, session_count, created_at")
-        .eq("user_id", user_id)
-    )
-    if subject_id:
-        query = query.eq("subject_id", subject_id)
-    result = query.order("date", desc=True).execute()
-    return {"records": result.data}
+    supports_slots = _session_index_supported()
+    records = None
+    if supports_slots:
+        try:
+            query = (
+                db.table("attendance_records")
+                .select("id, user_id, subject_id, date, session_index, status, session_count, created_at")
+                .eq("user_id", user_id)
+            )
+            if subject_id:
+                query = query.eq("subject_id", subject_id)
+            records = query.order("date", desc=True).execute().data or []
+        except Exception as exc:
+            if not _is_missing_session_index_error(exc):
+                raise
+            _mark_session_index_unavailable()
+            supports_slots = False
+    if records is None:
+        query = (
+            db.table("attendance_records")
+            .select(_legacy_record_columns())
+            .eq("user_id", user_id)
+        )
+        if subject_id:
+            query = query.eq("subject_id", subject_id)
+        records = query.order("date", desc=True).execute().data or []
+        for rec in records:
+            rec.setdefault("session_index", 0)
+    return {"records": records}
 
 
 @router.get("/records/today")
@@ -772,11 +977,30 @@ def get_today_records(
     else:
         d = today_local()
 
-    result = (
-        db.table("attendance_records")
-        .select("subject_id, status, date, session_index")
-        .eq("user_id", user_id)
-        .eq("date", d.isoformat())
-        .execute()
-    )
-    return {"date": d.isoformat(), "records": result.data or []}
+    supports_slots = _session_index_supported()
+    records = None
+    if supports_slots:
+        try:
+            records = (
+                db.table("attendance_records")
+                .select("subject_id, status, date, session_index")
+                .eq("user_id", user_id)
+                .eq("date", d.isoformat())
+                .execute()
+            ).data or []
+        except Exception as exc:
+            if not _is_missing_session_index_error(exc):
+                raise
+            _mark_session_index_unavailable()
+            supports_slots = False
+    if records is None:
+        records = (
+            db.table("attendance_records")
+            .select("subject_id, status, date")
+            .eq("user_id", user_id)
+            .eq("date", d.isoformat())
+            .execute()
+        ).data or []
+        for rec in records:
+            rec.setdefault("session_index", 0)
+    return {"date": d.isoformat(), "records": records}

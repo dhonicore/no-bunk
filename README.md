@@ -119,6 +119,7 @@ cd frontend && npm run build
 - Backend: Render runs the FastAPI app; deployment environment variables are configured on the platform (there is no in-repo render config).
 - Frontend: Vercel builds the SPA; `frontend/vercel.json` provides the SPA rewrite and security headers. Its CSP pins an exact hash of the inline theme script — recompute the hash if that script changes.
 - Database: migrations are applied manually in the Supabase SQL editor in numeric order through `013_record_session_index.sql` (back up `attendance_records` first). Migrations `000`, `002`, `003` and `004` are quarantined dev/destructive scripts and refuse to run without an explicit opt-in. Final live RLS state must be checked with `verify_rls_policies.py`; passing tests do not prove the deployed database is safe.
+- Schema drift safety: the API detects a missing `attendance_records.session_index` (013 not applied) and keeps the aggregate Present/Absent path working on the legacy `(user, subject, date)` key, logging a warning. Per-slot writes fail closed with 503 until 013 is applied. This is a compatibility bridge, not a substitute for applying the migration.
 - Deploy the backend before the frontend: onboarding in the web app depends on `/api/onboarding/cohort` and server-side cohort storage.
 
 ## Security and privacy
