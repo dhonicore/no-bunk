@@ -72,6 +72,12 @@ jobs:
           python backend/scripts/production_migration_preflight.py \
             --json | tee /tmp/preflight.json
 
+      - name: Read-only backup/PITR capability check
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          python backend/scripts/production_backup_check.py
+
       - name: Refuse apply without explicit confirmation
         if: inputs.mode == 'apply' && inputs.confirm != 'APPLY_013_014_AND_REMEDIATION'
         run: |
