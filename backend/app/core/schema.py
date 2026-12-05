@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from app.core import db_ops
@@ -31,9 +32,12 @@ logger = logging.getLogger(__name__)
 REQUIRED_SCHEMA_VERSION = 12
 OPTIONAL_SCHEMA_VERSION = 13
 
-_READINESS_TTL = 10.0
+_READINESS_TTL = 30.0
 _readiness_cache: tuple[float, "SchemaStatus"] | None = None
 _readiness_lock = threading.Lock()
+# Readiness runs on platform health checks. Probe independent columns in
+# parallel so a cold Render instance pays one round trip, not five.
+_probe_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="nobunk-ready")
 
 
 @dataclass
@@ -125,15 +129,25 @@ def probe_schema(db) -> SchemaStatus:
         "attendance_records.session_count": ("attendance_records", "session_count"),
     }
     missing: list[str] = []
-    for label, (table, column) in required.items():
-        if not _probe_column(db, table, column):
+    futures = {
+        _probe_pool.submit(_probe_column, db, table, column): label
+        for label, (table, column) in required.items()
+    }
+    for future, label in futures.items():
+        if not future.result():
             missing.append(label)
 
     slot = False
     boundary = False
     if not missing:
-        slot = _probe_column(db, "attendance_records", "session_index")
-        boundary = _probe_capability(db, "database_boundary_rules")
+        slot_future = _probe_pool.submit(
+            _probe_column, db, "attendance_records", "session_index"
+        )
+        boundary_future = _probe_pool.submit(
+            _probe_capability, db, "database_boundary_rules"
+        )
+        slot = slot_future.result()
+        boundary = boundary_future.result()
 
     ready = not missing
     return SchemaStatus(
