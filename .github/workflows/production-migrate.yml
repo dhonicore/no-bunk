@@ -58,11 +58,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-      - name: Install PostgreSQL client and psycopg
+      - name: Install PostgreSQL client and backend dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y postgresql-client
-          pip install "psycopg[binary]==3.2.10"
+          pip install -r backend/requirements.txt "psycopg[binary]==3.2.10"
 
       - name: Read-only production preflight
         env:
