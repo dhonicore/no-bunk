@@ -131,8 +131,19 @@ disposable account).
 - Schema drift safety: the API detects a missing `attendance_records.session_index` (013 not applied) and keeps the aggregate Present/Absent path working on the legacy `(user, subject, date)` key, logging a warning. Per-slot writes fail closed with 503 until 013 is applied. This is a compatibility bridge, not a substitute for applying the migration.
 - Deploy the backend before the frontend: onboarding in the web app depends on `/api/onboarding/cohort` and server-side cohort storage.
 
-## Security and privacy
+## Operations
 
+- Every response carries `X-Request-ID`; the API logs one structured JSON line
+  per request with method, path, status and duration. Query strings, headers,
+  tokens and student data are never logged.
+- `GET /api/health` is liveness; `GET /api/ready` is database/schema readiness.
+- Sentry is opt-in (`SENTRY_DSN`, `VITE_SENTRY_DSN`) with PII and auth-header
+  scrubbing.
+- Backup/restore, alerting and failed-attendance investigation procedures are
+  in `backend/docs/OPERATIONS_RUNBOOK.md`. Production backup/alerting state is
+  explicitly unverified there.
+
+## Security and privacy
 - Access tokens are accepted only as ES256 JWTs verified against Supabase's JWKS. There is no HS256/shared-secret path; failed verification returns 401 with no internal detail.
 - Provisioning uses verified claims only. A same-email row under a different identity returns 409 and is never adopted by application code.
 - Each user-scoped request uses a Supabase client carrying that user's JWT, so RLS enforces row isolation. Shared tables are SELECT-only; TRUNCATE is revoked; RLS is forced on user tables; database triggers prevent cross-semester rows and client-side semester changes.

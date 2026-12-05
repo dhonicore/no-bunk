@@ -17,6 +17,8 @@ import logging
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core.observability import get_request_id
+
 logger = logging.getLogger(__name__)
 
 
@@ -41,7 +43,8 @@ class UnhandledExceptionMiddleware:
             await self.app(scope, receive, send_with_state)
         except Exception:
             logger.exception(
-                "Unhandled exception while processing %s %s",
+                "Unhandled exception request_id=%s while processing %s %s",
+                get_request_id(),
                 scope.get("method", ""),
                 scope.get("path", ""),
             )

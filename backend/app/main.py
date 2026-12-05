@@ -13,6 +13,7 @@ from app.core.errors import DependencyError
 from app.core.deadline import RequestDeadlineMiddleware
 from app.core.http_security import SecurityHeadersApp, ServerTimingMiddleware
 from app.core.ratelimit import RateLimitMiddleware
+from app.core.observability import RequestContextMiddleware, get_request_id
 from app.core.schema import get_schema_status
 from app.core.database import get_db
 
@@ -57,10 +58,29 @@ def create_app() -> FastAPI:
         try:
             import sentry_sdk
 
+            def _scrub_event(event, _hint):
+                # Never send credentials, cookies or request bodies to Sentry.
+                request = event.get("request")
+                if isinstance(request, dict):
+                    request.pop("data", None)
+                    request.pop("cookies", None)
+                    headers = request.get("headers")
+                    if isinstance(headers, dict):
+                        for name in list(headers):
+                            if name.lower() in {
+                                "authorization", "apikey", "cookie", "set-cookie",
+                            }:
+                                headers.pop(name, None)
+                return event
+
             sentry_sdk.init(
                 dsn=settings.sentry_dsn,
+                environment=settings.environment,
+                release=BUILD_SHA or APP_VERSION,
                 traces_sample_rate=0.0,
                 send_default_pii=False,
+                max_request_body_size="never",
+                before_send=_scrub_event,
             )
         except Exception as e:
             logger.warning("Sentry init failed: %s: %s", type(e).__name__, e)
@@ -91,11 +111,15 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=settings.cors_methods,
         allow_headers=settings.cors_headers,
+        expose_headers=["X-Request-ID"],
     )
     if settings.enforce_https:
         app.add_middleware(HTTPSRedirectMiddleware)
     if settings.allowed_host_list:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_host_list)
+    # Outermost: every response (including CORS/rate-limit rejections) gets a
+    # request ID and one structured access log line.
+    app.add_middleware(RequestContextMiddleware)
 
     app.include_router(users.router)
     app.include_router(subjects.router)
@@ -117,7 +141,8 @@ def create_app() -> FastAPI:
         # The cause is logged with its type only; the response carries a
         # fixed public message. 503 responses advertise a retry delay.
         logger.warning(
-            "dependency failure method=%s path=%s operation=%s kind=%s cause=%s",
+            "dependency failure request_id=%s method=%s path=%s operation=%s kind=%s cause=%s",
+            get_request_id(),
             request.method,
             request.url.path,
             exc.operation,

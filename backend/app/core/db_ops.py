@@ -31,6 +31,7 @@ from app.core.errors import (
     DependencyIncompatible,
     DependencyUnavailable,
 )
+from app.core.observability import get_request_id
 
 logger = logging.getLogger(__name__)
 
@@ -162,9 +163,10 @@ def read(operation: str, fn: Callable[[], T]) -> T:
                 break
             delay = _backoff(attempt)
             logger.warning(
-                "transient database read failure operation=%s attempt=%d/%d "
-                "error=%s retry_in_ms=%.0f",
-                operation, attempt, attempts, type(exc).__name__, delay * 1000,
+                "transient database read failure request_id=%s operation=%s "
+                "attempt=%d/%d error=%s retry_in_ms=%.0f",
+                get_request_id(), operation, attempt, attempts,
+                type(exc).__name__, delay * 1000,
             )
             time.sleep(delay)
     assert last is not None

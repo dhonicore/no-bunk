@@ -18,3 +18,5 @@ PyJWT==2.15.1
 cryptography==50.0.2
 # Optional at runtime, required for distributed rate limiting across workers.
 redis==7.4.1
+# Error reporting (inert unless SENTRY_DSN is set). Pinned for reproducible builds.
+sentry-sdk==2.77.0

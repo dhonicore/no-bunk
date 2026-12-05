@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 # Explicitly enumerated so a wildcard never silently widens a credentialed API.
 CORS_ALLOWED_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
-CORS_ALLOWED_HEADERS = ["Authorization", "Content-Type"]
+CORS_ALLOWED_HEADERS = ["Authorization", "Content-Type", "X-Request-ID"]
 
 
 class Settings(BaseSettings):

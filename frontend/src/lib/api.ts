@@ -60,12 +60,15 @@ export interface ApiErrorOptions {
   ambiguous?: boolean;
   /** Server-requested delay before a retry, in milliseconds. */
   retryAfterMs?: number;
+  /** Correlation ID from the response, safe to show to support. */
+  requestId?: string | null;
 }
 
 export class ApiError extends Error {
   status: number;
   ambiguous: boolean;
   retryAfterMs: number | null;
+  requestId: string | null;
   // `_body` is accepted for backwards compatibility but intentionally ignored.
   constructor(status: number, options?: string | ApiErrorOptions) {
     super(`API ${status}: ${genericMessage(status)}`);
@@ -74,6 +77,7 @@ export class ApiError extends Error {
     const opts = typeof options === "object" && options !== null ? options : {};
     this.ambiguous = opts.ambiguous === true;
     this.retryAfterMs = opts.retryAfterMs ?? null;
+    this.requestId = opts.requestId ?? null;
   }
 }
 
@@ -187,6 +191,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(res.status, {
       ambiguous: mutation && isAmbiguousStatus(res.status),
       retryAfterMs: retryAfter ?? undefined,
+      requestId: res.headers.get("X-Request-ID"),
     });
   }
 
@@ -205,32 +210,47 @@ export function attendanceErrorMessage(
   action: "save" | "undo",
 ): string {
   if (err instanceof ApiError) {
+    let message: string;
     if (err.ambiguous) {
-      return "We couldn't confirm that change. Refreshing the latest state…";
+      message = "We couldn't confirm that change. Refreshing the latest state…";
+    } else {
+      switch (err.status) {
+        case 400:
+          message = "This day can't be edited. Refresh and try again.";
+          break;
+        case 401:
+          message = "Your session has expired. Please sign in again.";
+          break;
+        case 403:
+          message = "You don't have permission to edit this day.";
+          break;
+        case 404:
+          message = "This class or day no longer exists. Refresh and try again.";
+          break;
+        case 409:
+          message = "This record changed elsewhere. Refresh and try again.";
+          break;
+        case 429:
+          message = "Too many requests. Wait a moment and try again.";
+          break;
+        case 500:
+          message = "Something went wrong on our end. Try again.";
+          break;
+        case 502:
+        case 504:
+          message = "The service is temporarily unavailable. Try again.";
+          break;
+        case 503:
+          message = "Attendance is temporarily unavailable. Try again.";
+          break;
+        default:
+          message = action === "undo"
+            ? "Couldn't undo. Try again."
+            : "Couldn't save attendance. Try again.";
+      }
     }
-    switch (err.status) {
-      case 400:
-        return "This day can't be edited. Refresh and try again.";
-      case 401:
-        return "Your session has expired. Please sign in again.";
-      case 403:
-        return "You don't have permission to edit this day.";
-      case 404:
-        return "This class or day no longer exists. Refresh and try again.";
-      case 409:
-        return "This record changed elsewhere. Refresh and try again.";
-      case 429:
-        return "Too many requests. Wait a moment and try again.";
-      case 500:
-        return "Something went wrong on our end. Try again.";
-      case 502:
-      case 504:
-        return "The service is temporarily unavailable. Try again.";
-      case 503:
-        return "Attendance is temporarily unavailable. Try again.";
-      default:
-        break;
-    }
+    // The request ID is safe to show and lets support find the exact request.
+    return err.requestId ? `${message} (ref: ${err.requestId})` : message;
   }
   return action === "undo"
     ? "Couldn't undo. Try again."

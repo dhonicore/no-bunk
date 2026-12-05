@@ -88,6 +88,20 @@ release is not promoted. The pre-013 `degraded` state is deliberately 200:
 rolling deploys must remain possible while migration 013 is pending. Use
 `/api/health` for process liveness and `/api/ready` for traffic readiness.
 
+## Observability
+
+| Variable | Purpose |
+|---|---|
+| `SENTRY_DSN` | Backend error reporting. Inert when empty. PII/body/auth headers are scrubbed. |
+| `VITE_SENTRY_DSN` | Frontend error reporting. Inert when empty. |
+| `SERVER_TIMING_ENABLED` | Adds `Server-Timing: total;dur=ms` (default true). |
+
+Every response carries `X-Request-ID`; the API emits one structured JSON
+access line per request. Use the request ID from the UI `ref:` suffix to find
+the exact request. See `backend/docs/OPERATIONS_RUNBOOK.md` for alerting,
+backup/restore and incident procedures. Platform alerting and Supabase backup
+retention must be verified in the dashboards; they are not configured by code.
+
 ## RLS state
 
 Apply migrations in the order documented in `backend/README.md`, including
