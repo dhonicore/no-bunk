@@ -12,12 +12,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "inspect (read-only) or apply (backup-gated migration)"
+        description: "inspect (read-only), rehearse (backup+restore+audit only) or apply"
         required: true
         default: inspect
         type: choice
         options:
           - inspect
+          - rehearse
           - apply
       confirm:
         description: "Type APPLY_013_014 to authorize apply mode"
@@ -77,7 +78,7 @@ jobs:
           exit 1
 
       - name: Create and verify a recoverable logical backup
-        if: inputs.mode == 'apply'
+        if: inputs.mode == 'rehearse' || inputs.mode == 'apply'
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: |
@@ -103,7 +104,7 @@ jobs:
             --target-db-url "$RESTORE_DSN"
 
       - name: Rehearse migrations 013 and 014 on the restored copy
-        if: inputs.mode == 'apply'
+        if: inputs.mode == 'rehearse' || inputs.mode == 'apply'
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: |
@@ -119,6 +120,8 @@ jobs:
             python backend/scripts/verify_rls_policies.py --require-014
           SUPABASE_DB_URL="$RESTORE_DSN" \
             python backend/scripts/production_migration_preflight.py --fail-on-blockers
+          SUPABASE_DB_URL="$RESTORE_DSN" \
+            python backend/scripts/production_boundary_audit.py
 
       - name: Apply migrations 013 and 014 to production
         if: inputs.mode == 'apply'
@@ -142,6 +145,8 @@ jobs:
             python backend/scripts/check_schema_readiness.py --require-013 --require-014
           SUPABASE_DB_URL="$SUPABASE_DB_URL" \
             python backend/scripts/verify_rls_policies.py --require-014
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_boundary_audit.py
           python - <<'PY'
           import json, sys, urllib.request
           with urllib.request.urlopen(
