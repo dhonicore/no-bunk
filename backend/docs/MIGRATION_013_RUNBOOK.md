@@ -174,103 +174,149 @@ Read-only inspection of the production database (11 users, 109 baselines,
   violations.
 - 67 legacy baselines have `as_of_date IS NULL`; 014 allows these and uses
   `created_at` for the legacy overlap rule.
-- **21 existing records are covered by their baseline** (all baseline
-  `as_of_date = 2026-09-12`, record dates 2026-09-10..12). They are already
-  excluded from totals by `record.date > as_of_date`, but 014 would reject
-  future updates to them.
-- **5 aggregate records have `session_count` 1 where the schedule has 2**
-  (Java on 2026-09-11, 2026-09-18 ×2, 2026-09-25 ×2). One of these
-  (2026-09-11) is also baseline-covered. The other four are active rows that
-  undercount conducted attendance and would be rejected on update by 014.
 
-A backup/restore rehearsal was performed in an isolated PostgreSQL service:
-the dump restored with matching row counts and full-row hashes, and 013/014
-applied successfully. The exact 014 audit then failed on the 21 covered
-records and 5 session-count mismatches, so **014 was not applied to
-production**. The temporary dump was deleted; it was never uploaded.
+### Confirmed cause: 21 baseline-covered records
 
-Rehearsal evidence (2026-12-05):
+All 21 are aggregate records on 2026-09-10..12. Their baselines were created
+on **2026-09-14** with `as_of_date = 2026-09-12`; the records were created on
+**2026-09-24**, after the baseline. For every affected subject, baseline
+`conducted` equals `nobunk_scheduled_count_through(as_of_date)`:
 
-| Item | Value |
+| Subject | Baseline conducted | Scheduled through cutoff | Covered records |
+|---|---:|---:|---:|
+| DDCO | 4 | 4 | 4 |
+| DSA | 4 | 4 | 4 |
+| Math | 3 | 3 | 3 |
+| OS | 3 | 3 | 3 |
+| Java | 3 | 3 | 2 |
+| TYL – Technical Training | 2 | 2 | 2 |
+| DSA Lab | 1 | 1 | 1 |
+| Project Management Lab | 1 | 1 | 1 |
+| TYL L3 | 1 | 1 | 1 |
+
+These are post-baseline duplicates: the baseline already includes those
+dates, and the app excludes the records from every total via
+`record.date > as_of_date`. They are not evidence of unrecorded attendance.
+The remediation archives them in a non-public schema before deleting them;
+deletion does not change any attendance total.
+
+### Confirmed cause: 5 session_count mismatches
+
+The timetable has two Java sessions on Friday. The records are aggregate rows
+(`session_index = 0`) with `session_count = 1` while the schedule has 2:
+
+| Date | Status | Covered by baseline | Action |
+|---|---|---|---|
+| 2026-09-11 | absent | yes | deleted with the 21 duplicates |
+| 2026-09-18 | present | no | correct to 2 |
+| 2026-09-18 | absent | no | correct to 2 |
+| 2026-09-25 | present | no | correct to 2 |
+| 2026-09-25 | absent | no | correct to 2 |
+
+These are genuine legacy weighting errors: the current engine and UI treat a
+double-session day as one markable row weighted by the number of sessions.
+The four active corrections align the stored weight with the schedule.
+
+### Sanitized impact of the four active corrections
+
+| User | Target | Metric | Before | After | Delta |
+|---|---:|---|---:|---:|---:|
+| User I | 75 | Overall conducted / present | 79 / 58 | 81 / 59 | +2 / +1 |
+| User I | 75 | Overall percentage | 73.4% | 72.8% | −0.6 pp |
+| User I | 75 | Overall safe bunks | 0 | 0 | 0 |
+| User I | 75 | Java conducted / present | 9 / 6 | 11 / 7 | +2 / +1 |
+| User I | 75 | Java percentage | 66.7% | 63.6% | −3.1 pp |
+| User I | 75 | Java below target | yes | yes | — |
+| User J | 85 | Overall conducted / present | 61 / 58 | 63 / 59 | +2 / +1 |
+| User J | 85 | Overall percentage | 95.1% | 93.7% | −1.4 pp |
+| User J | 85 | Overall safe bunks | 7 | 6 | −1 |
+| User J | 85 | Java conducted / present | 8 / 7 | 10 / 8 | +2 / +1 |
+| User J | 85 | Java percentage | 87.5% | 80.0% | −7.5 pp |
+| User J | 85 | Java below target | no | **yes** | status change |
+
+The labels are sanitized. The correction is more accurate but changes User J's
+Java subject from above-target to below-target; operator approval is required.
+
+### Remediation and rehearsal
+
+The remediation is `backend/migrations/remediation/2026-12-05_boundary_cleanup.sql`:
+
+- transactional and idempotent;
+- asserts exactly 21 covered duplicates and 4 active mismatches before writing;
+- archives the 21 rows in `remediation.attendance_records_archive_20261205`
+  (non-public schema, no PostgREST exposure) before deleting them;
+- archives old/new `session_count` values in
+  `remediation.attendance_session_count_corrections_20261205`;
+- verifies zero remaining violations before commit.
+
+The emergency rollback is
+`backend/migrations/remediation/2026-12-05_boundary_cleanup_rollback.sql`. It
+re-inserts the archived rows and restores the old session counts using
+`session_replication_role = replica` (superuser), because the archived rows
+intentionally violate the 014 baseline rule. Preferred rollback remains a
+full restore of the verified backup.
+
+Rehearsal against a fresh isolated production copy (`rehearse-remediation`
+mode) passed:
+
+| Check | Result |
 |---|---|
-| Dump size | 47,824 bytes |
-| Dump SHA-256 | `a9a461cfec597ec4ec39afad836a7e23c16a605ef9a17c6bac5c749254b8a348` |
-| Restore comparison | passed (users 11, baselines 109, records 114, all shared-table counts) |
-| 013/014 on restored copy | applied; schema readiness and RLS verification passed |
-| Exact 014 audit | failed: 21 baseline-covered records, 5 session-count mismatches |
-| Production migration | **not applied** |
+| Backup/restore comparison | passed (47,824-byte dump, SHA-256 `a9a461cf...`) |
+| 013/014 on restored copy | applied; schema and RLS passed |
+| Archived records | 21 |
+| Session-count corrections | 4 |
+| Exact 014 audit after remediation | all zero |
+| Second remediation run | idempotent |
+| Rollback | original totals restored; 21/5 audit failures return |
+| Re-apply after rollback | audit clean again |
+| Changed users | exactly 2; +4 conducted, +2 present |
 
-### Required remediation before 014
+### Operator sequence
 
-Take a fresh verified backup first. Then, in order:
+1. **Approve the data remediation** (21 duplicate deletions + 4 session-count
+   corrections, with the impact table above).
+2. Re-run `production-migrate` in `rehearse-remediation` mode for a fresh
+   backup/restore and rehearsal.
+3. Run `production-migrate` in `apply` mode with
+   `confirm=APPLY_013_014_AND_REMEDIATION`. The workflow:
+   - creates and verifies a fresh logical backup;
+   - restores it into an isolated PostgreSQL service and compares counts and
+     full-row hashes;
+   - applies 013/014 and rehearses the remediation on the restored copy;
+   - applies 013/014 and the remediation to production;
+   - runs the exact 014 audit, schema readiness, RLS verification and
+     `/api/ready`.
+4. If any step fails, stop. Restore the verified backup or run the targeted
+   rollback SQL with explicit approval.
+5. Run the authenticated disposable-account smoke test (see below).
+6. Activate Sentry and alerts (see `OPERATIONS_RUNBOOK.md`).
 
-1. Apply 013 (safe; no duplicate-key blocker).
-2. Apply 014 (creates the functions/triggers; existing rows are not
-   retroactively validated).
-3. Delete the 21 baseline-covered records. This does **not** change any
-   attendance total because the app already excludes `date <= as_of_date`:
+The workflow never uploads the dump. It is deleted after the verification
+window. For retention beyond that window, use Supabase PITR/backups; their
+availability and retention are still unverified.
 
-   ```sql
-   -- Preview (must return 21 rows)
-   SELECT r.id, r.subject_id, r.date
-   FROM attendance_records r
-   JOIN attendance_baselines b
-     ON b.user_id = r.user_id AND b.subject_id = r.subject_id
-   WHERE (b.as_of_date IS NOT NULL AND r.date <= b.as_of_date)
-      OR (b.as_of_date IS NULL AND b.created_at IS NOT NULL
-          AND r.date < (b.created_at AT TIME ZONE 'Asia/Kolkata')::date)
-      OR (b.as_of_date IS NULL AND b.created_at IS NULL);
+### Authenticated smoke test
 
-   -- Delete
-   DELETE FROM attendance_records r
-   USING attendance_baselines b
-   WHERE b.user_id = r.user_id AND b.subject_id = r.subject_id
-     AND ((b.as_of_date IS NOT NULL AND r.date <= b.as_of_date)
-       OR (b.as_of_date IS NULL AND b.created_at IS NOT NULL
-           AND r.date < (b.created_at AT TIME ZONE 'Asia/Kolkata')::date)
-       OR (b.as_of_date IS NULL AND b.created_at IS NULL));
-   ```
+```bash
+NOBUNK_SMOKE_API_URL=https://nobunk-v2.onrender.com \
+NOBUNK_SMOKE_TOKEN='<disposable access token>' \
+python backend/scripts/smoke_check.py
 
-4. Correct the remaining four active Java rows. **This changes totals**:
-   each row gains one conducted class (and one present if its status is
-   present). Operator approval is required.
+NOBUNK_SMOKE_API_URL=https://nobunk-v2.onrender.com \
+NOBUNK_SMOKE_TOKEN='<disposable access token>' \
+NOBUNK_SMOKE_DISPOSABLE=1 \
+python backend/scripts/smoke_check.py --allow-write
+```
 
-   ```sql
-   -- Preview
-   SELECT r.id, r.subject_id, r.date, r.status, r.session_count,
-          public.nobunk_session_count(r.user_id, r.subject_id, r.date) AS scheduled
-   FROM attendance_records r
-   WHERE COALESCE((to_jsonb(r) ->> 'session_index')::int, 0) = 0
-     AND r.session_count <> public.nobunk_session_count(
-         r.user_id, r.subject_id, r.date
-     );
+The write path marks an unrecorded class after the baseline cutoff, verifies
+it, undoes it, and verifies it is gone. Delete the disposable account after.
 
-   -- Correct
-   UPDATE attendance_records r
-   SET session_count = public.nobunk_session_count(
-       r.user_id, r.subject_id, r.date
-   )
-   WHERE COALESCE((to_jsonb(r) ->> 'session_index')::int, 0) = 0
-     AND r.session_count <> public.nobunk_session_count(
-         r.user_id, r.subject_id, r.date
-     );
-   ```
+### Sentry activation
 
-5. Re-run the exact audit; it must pass:
-
-   ```bash
-   SUPABASE_DB_URL=... python backend/scripts/production_boundary_audit.py
-   SUPABASE_DB_URL=... python backend/scripts/check_schema_readiness.py --require-013 --require-014
-   SUPABASE_DB_URL=... python backend/scripts/verify_rls_policies.py --require-014
-   curl -s https://nobunk-v2.onrender.com/api/ready
-   ```
-
-   `/api/ready` must report `"status":"ready"` and all capabilities true.
-
-The `production-migrate` workflow implements the backup/restore/rehearsal and
-the exact audit. Its `apply` mode refuses to proceed if the audit fails. It
-does not perform the destructive remediation above; that remains an explicit
-operator action after reviewing the previews.
+No `SENTRY_DSN` / `VITE_SENTRY_DSN` is configured, so Sentry is installed but
+inert. Create the two projects, set the DSNs on Render/Vercel, redeploy, send
+a test event, and create the alert rules in `OPERATIONS_RUNBOOK.md`. Do not
+claim activation until a test event is visible.
 
 ## Production blocker (recorded, not resolved)
 
