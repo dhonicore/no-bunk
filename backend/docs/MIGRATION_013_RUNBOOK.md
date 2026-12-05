@@ -274,17 +274,39 @@ mode) passed:
 ### Backup retention and locking
 
 - The workflow creates a fresh `pg_dump` of the `public` schema and restores
-  it into an isolated PostgreSQL service before applying anything. The dump
-  is retained on the ephemeral runner through the migration and verification
-  steps and is deleted at the end. It is **never uploaded to GitHub**.
-- The runner dump is a verification backup, not a durable production backup.
-  Before approving apply, confirm that Supabase PITR or a scheduled backup is
-  available and retained for the full migration/verification window. If that
-  cannot be verified, do not apply.
+  it into an isolated PostgreSQL service before applying anything. The
+  plaintext dump stays on the ephemeral runner and is deleted at the end. It
+  is **never uploaded**. When the `BACKUP_PASSPHRASE` environment secret is
+  configured, the workflow uploads only an openssl-encrypted copy
+  (`production.dump.enc`, AES-256-CBC/PBKDF2) as a 30-day workflow artifact
+  for restore if Supabase managed backups are unavailable. Without that
+  secret there is no durable artifact — confirm Supabase PITR before apply.
+- The runner dump is a verification backup, not a durable production backup
+  unless the encrypted artifact is present. Before approving apply, confirm
+  that Supabase PITR or a scheduled backup is available and retained for the
+  full migration/verification window, or confirm the encrypted artifact from
+  a fresh `rehearse-remediation` run. If neither can be verified, do not
+  apply. Decrypt offline with:
+  `openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BACKUP_PASSPHRASE
+  -in production.dump.enc -out production.dump`.
 - The workflow uses `concurrency: production-migration` (no overlapping runs)
   and sets `lock_timeout = 10s` / `statement_timeout = 60s` for 013, 014 and
   the remediation. A lock conflict aborts the transaction rather than waiting
   indefinitely.
+- The operator `writes_frozen` boolean and Render scale-to-zero do **not**
+  block direct PostgREST writes. The workflow additionally enforces a
+  DB-level freeze in `apply` mode: `production_write_freeze.py --freeze`
+  revokes INSERT/UPDATE/DELETE/TRUNCATE on the three user-owned tables from
+  `anon, authenticated` (SELECT stays for verification). The migration runs
+  as postgres/service_role and is unaffected. Quiescence is snapshotted
+  after the freeze and compared before apply; the freeze is released with
+  `if: always()` even when apply fails.
+- 013, 014 and the remediation each run in their own transaction (not atomic
+  as a trio). All three are idempotent. A partial application is recovered
+  by re-running `apply`: `production_migration_state.py` reports
+  `has_013/has_014` before and after, and verification fails loudly until
+  the full end state is reached. Tested partial states: 013-only reports
+  `fully_applied: false`; re-apply converges.
 - The remediation archives deleted rows and old session counts in the
   non-public `remediation` schema. The emergency rollback requires a
   superuser connection because it bypasses the 014 triggers; the preferred
@@ -297,25 +319,40 @@ mode) passed:
 
 1. **Approve the data remediation** (21 duplicate deletions + 4 session-count
    corrections, with the impact table above).
-2. Re-run `production-migrate` in `rehearse-remediation` mode for a fresh
-   backup/restore and rehearsal.
-3. Run `production-migrate` in `apply` mode with
-   `confirm=APPLY_013_014_AND_REMEDIATION`. The workflow:
-   - creates and verifies a fresh logical backup;
-   - restores it into an isolated PostgreSQL service and compares counts and
-     full-row hashes;
-   - applies 013/014 and rehearses the remediation on the restored copy;
-   - applies 013/014 and the remediation to production;
-   - runs the exact 014 audit, schema readiness, RLS verification and
-     `/api/ready`.
-4. If any step fails, stop. Restore the verified backup or run the targeted
-   rollback SQL with explicit approval.
-5. Run the authenticated disposable-account smoke test (see below).
-6. Activate Sentry and alerts (see `OPERATIONS_RUNBOOK.md`).
+2. Add the `BACKUP_PASSPHRASE` secret to the `production-database`
+   environment (used only for `openssl enc -aes-256-cbc -pbkdf2`; never
+   logged). Without it there is no durable encrypted backup artifact.
+3. Re-run `production-migrate` in `rehearse-remediation` mode for a fresh
+   backup/restore and rehearsal. Confirm the encrypted artifact is present
+   when the secret is configured.
+4. Run `production-migrate` in `apply` mode with
+   `confirm=APPLY_013_014_AND_REMEDIATION` and `writes_frozen=true`. The workflow:
+    - creates and verifies a fresh logical backup (plus the encrypted
+      artifact when the secret exists);
+    - restores it into an isolated PostgreSQL service and compares counts and
+      full-row hashes;
+    - applies the DB-level write freeze (blocks direct PostgREST writes),
+      then snapshots quiescence;
+    - applies 013/014 and rehearses the remediation on the restored copy;
+    - checks fresh production preflight, quiescence and pre-apply migration
+      state;
+    - applies 013/014 and the remediation to production (idempotent;
+      partial state is recovered by re-running apply);
+    - runs the exact 014 audit, schema readiness, RLS verification,
+      post-apply migration state and `/api/ready`;
+    - releases the write freeze even on failure and deletes the plaintext
+      dump.
+5. If any step fails, stop. The freeze is already released by the workflow.
+   Restore the verified backup or run the targeted rollback SQL with explicit
+   approval. Check `production_migration_state.py` output to identify a
+   partial application, then re-run `apply` to converge.
+6. Run the authenticated disposable-account smoke test (see below).
+7. Activate Sentry and alerts (see `OPERATIONS_RUNBOOK.md`).
 
-The workflow never uploads the dump. It is deleted after the verification
-window. For retention beyond that window, use Supabase PITR/backups; their
-availability and retention are still unverified.
+The workflow never uploads the plaintext dump. It is deleted after the
+verification window. Durable retention is the encrypted artifact (when the
+secret exists) plus Supabase PITR/backups; confirm at least one before
+apply.
 
 ### Authenticated smoke test
 

@@ -5,8 +5,16 @@ name: production-migrate
 #   1. a verified pg_dump restored into an isolated PostgreSQL service;
 #   2. matching row counts and full-row hashes;
 #   3. the migrations applied successfully to the restored copy;
-#   4. the explicit confirmation string.
-# The dump stays on the ephemeral runner and is deleted; it is never uploaded.
+#   4. the explicit confirmation string;
+#   5. a DB-level write freeze (REVOKE from anon/authenticated) covering the
+#      migration window — the operator boolean alone does not block direct
+#      PostgREST writes.
+# 013, 014 and the remediation each run in their own transaction (not atomic
+# as a trio). All three are idempotent: a partial application is recovered by
+# re-running apply, verified by production_migration_state.py.
+# The plaintext dump stays on the ephemeral runner and is deleted; only an
+# openssl-encrypted copy is uploaded as an artifact when BACKUP_PASSPHRASE is
+# configured.
 
 on:
   workflow_dispatch:
@@ -25,6 +33,11 @@ on:
         description: "Type APPLY_013_014_AND_REMEDIATION to authorize apply mode"
         required: false
         default: ""
+      writes_frozen:
+        description: "Confirm the API is in maintenance/scale-to-zero (no writes)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -79,15 +92,16 @@ jobs:
           python backend/scripts/production_backup_check.py
 
       - name: Refuse apply without explicit confirmation
-        if: inputs.mode == 'apply' && inputs.confirm != 'APPLY_013_014_AND_REMEDIATION'
+        if: inputs.mode == 'apply' && (inputs.confirm != 'APPLY_013_014_AND_REMEDIATION' || !inputs.writes_frozen)
         run: |
-          echo "REFUSED: apply mode requires confirm=APPLY_013_014_AND_REMEDIATION"
+          echo "REFUSED: apply mode requires confirm=APPLY_013_014_AND_REMEDIATION and writes_frozen=true"
           exit 1
 
       - name: Create and verify a recoverable logical backup
         if: inputs.mode == 'rehearse' || inputs.mode == 'rehearse-remediation' || inputs.mode == 'apply'
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
           set -euo pipefail
           pg_dump "$SUPABASE_DB_URL" \
@@ -95,6 +109,19 @@ jobs:
             --file /tmp/production.dump
           sha256sum /tmp/production.dump | tee /tmp/production.dump.sha256
           ls -l /tmp/production.dump
+
+          # Durable encrypted copy: plaintext is never uploaded. When
+          # BACKUP_PASSPHRASE is configured, upload only the .enc artifact
+          # (30-day retention) for restore if Supabase managed backups are
+          # unavailable. Without the secret, the runner dump remains the
+          # verification copy only — confirm Supabase PITR before apply.
+          if [ -n "${BACKUP_PASSPHRASE:-}" ]; then
+            openssl enc -aes-256-cbc -pbkdf2 -pass env:BACKUP_PASSPHRASE \
+              -in /tmp/production.dump -out /tmp/production.dump.enc
+            sha256sum /tmp/production.dump.enc | tee /tmp/production.dump.enc.sha256
+          else
+            echo "WARNING: BACKUP_PASSPHRASE not configured; no durable encrypted copy."
+          fi
 
           # Fresh isolated restore target. Roles/auth.uid() are cluster/DB
           # helpers that pg_dump of the public schema does not carry.
@@ -111,6 +138,37 @@ jobs:
           python backend/scripts/compare_database_snapshots.py \
             --source-db-url "$SUPABASE_DB_URL" \
             --target-db-url "$RESTORE_DSN"
+
+      - name: Upload encrypted backup artifact
+        if: inputs.mode == 'rehearse' || inputs.mode == 'rehearse-remediation' || inputs.mode == 'apply'
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-backup-encrypted
+          path: |
+            /tmp/production.dump.enc
+            /tmp/production.dump.enc.sha256
+            /tmp/production.dump.sha256
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: DB-level write freeze (blocks direct PostgREST writes)
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_write_freeze.py --freeze
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_write_freeze.py --status
+
+      - name: Snapshot write quiescence after freeze
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_write_quiescence.py \
+            --output /tmp/quiescence-before.json
 
       - name: Rehearse migrations 013 and 014 on the restored copy
         if: inputs.mode == 'rehearse' || inputs.mode == 'rehearse-remediation' || inputs.mode == 'apply'
@@ -158,6 +216,25 @@ jobs:
           SUPABASE_DB_URL="$SUPABASE_DB_URL" \
             python backend/scripts/production_migration_preflight.py --fail-on-blockers
 
+      - name: Verify no writes occurred during the rehearsal
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_write_quiescence.py \
+            --compare /tmp/quiescence-before.json
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_write_freeze.py --status
+
+      - name: Report migration state before apply (partial-application check)
+        if: inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_migration_state.py
+
       - name: Apply migrations 013 and 014 to production
         if: inputs.mode == 'apply'
         env:
@@ -186,6 +263,8 @@ jobs:
             python backend/scripts/verify_rls_policies.py --require-014
           SUPABASE_DB_URL="$SUPABASE_DB_URL" \
             python backend/scripts/production_boundary_audit.py
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_migration_state.py
           python - <<'PY'
           import json, sys, urllib.request
           with urllib.request.urlopen(
@@ -199,6 +278,16 @@ jobs:
               sys.exit(1)
           PY
 
-      - name: Remove the temporary dump
+      - name: Release DB-level write freeze (always)
+        if: always() && inputs.mode == 'apply'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_write_freeze.py --unfreeze || \
+          SUPABASE_DB_URL="$SUPABASE_DB_URL" \
+            python backend/scripts/production_write_freeze.py --status
+
+      - name: Remove the temporary plaintext dump
         if: always()
-        run: rm -f /tmp/production.dump /tmp/production.dump.sha256
+        run: rm -f /tmp/production.dump /tmp/production.dump.sha256 /tmp/production.dump.enc /tmp/production.dump.enc.sha256 /tmp/quiescence-before.json
